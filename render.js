@@ -23,29 +23,67 @@ function noise(u, v, f) {
 }
 const fbm = (u, v) => noise(u, v, 4) * .5 + noise(u, v, 8) * .27 + noise(u, v, 16) * .15 + noise(u, v, 64) * .08;
 const mix = (a, b, t) => a.map((c, i) => c + (b[i] - c) * Math.max(0, Math.min(1, t)));
+// distance to the nearest two random points: gives irregular stones that tile
+function cells(u, v, f) {
+  const x = u * f, y = v * f, i = Math.floor(x), j = Math.floor(y);
+  let a = 9, b = 9, id = 0;
+  for (let p = i - 1; p <= i + 1; p++) for (let q = j - 1; q <= j + 1; q++) {
+    const h = (p + f) % f, k = (q + f) % f, d = Math.hypot(p + hash(h, k) - x, q + hash(k + 7, h + 3) - y);
+    if (d < a) { b = a; a = d; id = hash(h + 1, k + 9); } else if (d < b) b = d;
+  }
+  return [b - a, id];
+}
 const PAINT = {
-  lava: (n, r) => r < .035 ? mix([255, 150, 40], [150, 40, 4], r / .035) : mix(mix([34, 14, 10], [105, 26, 5], (n - .45) * 2.5), [20, 10, 9], (r - .2) * 4),
-  water: (n, r) => mix(mix([8, 34, 52], [24, 80, 104], n), [120, 170, 180], (.05 - r) * 12),
-  void: (n, r) => mix(mix([5, 3, 10], [40, 22, 70], (n - .4) * 2), [160, 130, 230], (.03 - r) * 25),
-  stone: (n, r) => mix(mix([62, 58, 56], [128, 120, 110], n), [28, 25, 24], (.04 - r) * 20),
-  grass: (n, r) => mix([38, 54, 24], mix([92, 110, 46], [96, 76, 46], (r - .3) * 3), n),
-  sand: (n, r) => mix([128, 100, 62], [190, 160, 108], n + (r - .2) * .3),
-  snow: (n, r) => mix([150, 165, 182], [232, 238, 244], n + .15),
+  stone: (u, v, n, g) => { const [e, id] = cells(u + n * .05, v + n * .05, 7); return mix([30, 27, 25], mix(mix([78, 72, 66], [128, 118, 106], id), [52, 48, 44], (.55 - n) * 2.2 + g - .5), e * 9); },
+  grass: (u, v, n, g) => mix(mix([30, 46, 18], [94, 116, 44], (g - .2) * 1.4 + noise(u, v, 128) - .5), [92, 72, 46], (.44 - n) * 6),
+  sand: (u, v, n, g) => mix([136, 108, 70], [196, 168, 116], .5 + .35 * Math.sin((v * 22 + n * 5) * 6.2832) + (g - .5) * 1.5),
+  snow: (u, v, n, g) => mix([168, 184, 202], [240, 245, 250], (n - .3) * 2 + (g - .5) * .6),
 };
 const cache = {};
-function texture(name, repeat) {
+function texture(name) {
   if (cache[name]) return cache[name];
-  const N = 256, c = document.createElement('canvas'), x = c.getContext('2d');
+  const N = 512, c = document.createElement('canvas'), x = c.getContext('2d');
   c.width = c.height = N; const img = x.createImageData(N, N);
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-    const u = i / N, v = j / N, n = fbm(u, v), r = Math.abs(noise(u + n * .15, v + n * .15, 6) - .5);
-    img.data.set([...PAINT[name](n, r), 255], (j * N + i) * 4);
+    const u = i / N, v = j / N;
+    img.data.set([...PAINT[name](u, v, fbm(u, v), noise(u, v, 64) * .5 + noise(u, v, 256) * .5), 255], (j * N + i) * 4);
   }
   x.putImageData(img, 0, 0);
   const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat, repeat); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
   return cache[name] = t;
 }
+// ground texture follows world position, so tiles join without a visible grid
+function ground(name) {
+  return mats['g' + name] ||= Object.assign(new THREE.MeshStandardMaterial({ map: texture(name), bumpMap: texture(name), bumpScale: name === 'stone' ? 6 : 2, roughness: .95 }), {
+    onBeforeCompile: sh => sh.vertexShader = sh.vertexShader.replace('#include <uv_vertex>', `#include <uv_vertex>
+      vec4 wp = vec4(position, 1.0);
+      #ifdef USE_INSTANCING
+      wp = instanceMatrix * wp;
+      #endif
+      vMapUv = vBumpMapUv = wp.xz / 800.0;`),
+  });
+}
+
+// flowing lava / water / void, computed live so it never repeats
+const FLOW = { lava: [[1, .78, .25], [.85, .23, .02], [.13, .05, .04], 1], water: [[.45, .68, .72], [.08, .28, .38], [.03, .13, .21], .15], void: [[.65, .55, .95], [.16, .08, .3], [.02, .01, .05], .25] };
+const flow = new THREE.ShaderMaterial({
+  uniforms: { t: { value: 0 }, hot: { value: new THREE.Vector3() }, warm: { value: new THREE.Vector3() }, cold: { value: new THREE.Vector3() }, veins: { value: 1 } },
+  vertexShader: 'varying vec2 p; void main() { vec4 w = modelMatrix * vec4(position, 1.0); p = w.xz; gl_Position = projectionMatrix * viewMatrix * w; }',
+  fragmentShader: `uniform float t, veins; uniform vec3 hot, warm, cold; varying vec2 p;
+    float h(vec2 i) { return fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453); }
+    float n(vec2 x) { vec2 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + 1.0), f.x), f.y); }
+    float fbm(vec2 x) { float s = 0.0, a = .5; for (int k = 0; k < 5; k++) { s += a * n(x); x = mat2(1.6, 1.2, -1.2, 1.6) * x; a *= .5; } return s; }
+    void main() {
+      vec2 u = p / 520.0;
+      vec2 q = vec2(fbm(u + t * .045), fbm(u + 5.2 - t * .035));
+      float m = fbm(u * 1.4 + q * 2.2), crust = smoothstep(.42, .6, m);
+      vec3 c = mix(mix(hot, warm, smoothstep(.22, .42, m)), cold * (.7 + .6 * fbm(u * 7.0)), crust);
+      float r = abs(fbm(u * 3.0 + q * 1.5 - t * .02) - .5);
+      c += hot * veins * smoothstep(.035, 0.0, r) * crust * (.7 + .3 * sin(t * 2.0 + m * 20.0));
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+});
 
 const gl = new THREE.WebGLRenderer({ antialias: true });
 gl.shadowMap.enabled = true; gl.shadowMap.type = THREE.PCFSoftShadowMap; gl.toneMapping = THREE.ACESFilmicToneMapping; gl.toneMappingExposure = 1.15;
@@ -58,7 +96,7 @@ Object.assign(sun.shadow.camera, { left: -3000, right: 3000, top: 3000, bottom: 
 sun.position.set(-1500, 3000, 1200);
 const glow = new THREE.PointLight(0xff5a10, 1.2, 0, 0); glow.position.set(0, -200, 0);
 world.add(sun, new THREE.HemisphereLight(0xaab8d0, 0x50281c, 1.1), glow);
-const sea = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial());
+const sea = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000).rotateX(-Math.PI / 2), flow);
 sea.position.y = -18; world.add(sea);
 
 const mats = {};
@@ -72,55 +110,100 @@ function part(group, geo, m, sx, sy, sz, x = 0, y = 0, z = 0, rz = 0, rx = 0) {
   const p = new THREE.Mesh(GEO[geo], m);
   p.scale.set(sx, sy, sz); p.position.set(x, y, z); p.rotation.set(rx, 0, rz); p.castShadow = true; group.add(p); return p;
 }
-// about 110 units tall, facing +z
+const capsule = {};
+const limbGeo = (r, len) => capsule[r + ':' + len] ||= new THREE.CapsuleGeometry(r, len, 4, 10);
+function bone(parent, r, len, m, x, y, z = 0) {
+  const joint = new THREE.Group(); joint.position.set(x, y, z); parent.add(joint);
+  const mesh = new THREE.Mesh(limbGeo(r, len), m); mesh.position.y = -len / 2; mesh.castShadow = true; joint.add(mesh);
+  return joint;
+}
+// about 105 units tall, facing +z, with hips, knees, shoulders and elbows that move
 function build(type, color) {
-  const g = new THREE.Group(), body = new THREE.Group(); g.add(body);
-  const add = (...a) => part(body, ...a), c = mat(new THREE.Color(color).multiplyScalar(.55).getHex());
-  const metal = mat(0x8b919c, { metalness: .8, roughness: .35 }), dark = mat(0x24201f), wood = mat(0x4a3320), bone = mat(0xd8d0ba);
-  const skin = mat({ orc: 0x55702f, demon: 0x8c2a20, necromancer: 0xd8d0ba }[type] || 0xb58465);
-  const armor = { knight: metal, orc: mat(0x4a3a2c), demon: skin, ranger: mat(0x33442a), warlock: c, necromancer: mat(0x1d1824) }[type];
-  const wide = type === 'orc' || type === 'demon' ? 1.3 : 1;
-  if (type === 'warlock' || type === 'necromancer') add('robe', armor, 30, 62, 30, 0, 31, 0);
-  else for (const s of [-1, 1]) { add('cyl', type === 'knight' ? metal : dark, 7, 40, 7, s * 11 * wide, 20, 0); add('box', dark, 14, 8, 22, s * 11 * wide, 4, 4); }
-  add('robe', armor, 24 * wide, 38, 17 * wide, 0, 57, 0, Math.PI);
-  add('cyl', dark, 16 * wide, 7, 12 * wide, 0, 43, 0);
+  const g = new THREE.Group(), body = new THREE.Group(), torso = new THREE.Group(); g.add(body); body.add(torso);
+  const soft = (hex, o) => mat(hex, { flatShading: false, ...o });
+  const c = soft(new THREE.Color(color).multiplyScalar(.42).getHex(), { roughness: .9 });
+  const steel = soft(0x8d939c, { metalness: .85, roughness: .32 }), leather = soft(0x3a281c), dark = soft(0x1c1a1a), wood = soft(0x4a3320), ivory = soft(0xcfc6ac);
+  const skin = soft({ orc: 0x4f6a30, demon: 0x7c241c, necromancer: 0xbdb5a0 }[type] || 0xa97658, { roughness: .65 });
+  const cloth = { knight: steel, orc: leather, demon: skin, ranger: soft(0x2f3d26), warlock: c, necromancer: soft(0x17121f) }[type];
+  const robed = type === 'warlock' || type === 'necromancer', w = type === 'orc' || type === 'demon' ? 1.3 : type === 'ranger' ? .9 : 1;
+  const add = (...a) => part(torso, ...a);
+  const legs = [], arms = [];
   for (const s of [-1, 1]) {
-    add('ball', type === 'demon' ? skin : c, 11 * wide, 9, 11, s * 23 * wide, 74, 0);
-    add('cyl', type === 'knight' ? metal : skin, 5.5 * wide, 36, 5.5 * wide, s * 28 * wide, 56, 3, s * .18);
-    add('ball', dark, 7, 7, 7, s * 31 * wide, 38, 5);
+    const hip = bone(body, 6 * w, 19, type === 'knight' ? steel : dark, s * 8 * w, 45);
+    const knee = bone(hip, 5 * w, 18, type === 'knight' ? steel : leather, 0, -21);
+    part(knee, 'box', dark, 11 * w, 7, 17, 0, -21, 4);
+    legs.push([hip, knee]);
+    const shoulder = bone(torso, 5 * w, 15, type === 'knight' ? steel : cloth, s * 19 * w, 74);
+    const elbow = bone(shoulder, 4.3 * w, 15, type === 'knight' ? steel : skin, 0, -18);
+    part(elbow, 'ball', type === 'knight' ? dark : skin, 4.8 * w, 5.5, 4.8 * w, 0, -20, 0);
+    shoulder.rotation.z = s * .13;
+    arms.push([shoulder, elbow]);
+    add('ball', type === 'demon' ? skin : type === 'knight' ? steel : leather, 8.5 * w, 7, 9, s * 18 * w, 75, 0);
   }
-  add('ball', skin, 12, 13, 12, 0, 90, 1);
-  const eye = mat(0xffcc55, { emissive: type === 'necromancer' ? 0x44ff88 : 0xff5511, emissiveIntensity: type === 'knight' || type === 'ranger' ? .3 : 2 });
-  for (const s of [-1, 1]) add('ball', eye, 2, 2, 2, s * 5, 92, 12);
-  if (type !== 'knight') add('box', c, 34 * wide, 52, 4, 0, 50, -17 * wide, 0, .14);
-  if (type === 'warlock' || type === 'necromancer') {
-    add('cone', armor, 18, 30, 18, 0, 105, -3, 0, -.25);
-    add('cyl', wood, 2.5, 112, 2.5, 34, 55, 8);
-    add(type === 'warlock' ? 'ball' : 'rock', type === 'warlock' ? mat(0xffaa44, { emissive: 0xff6600, emissiveIntensity: 2 }) : bone, 9, 9, 9, 34, 116, 8);
+  add('cyl', cloth, 12 * w, 16, 9 * w, 0, 52, 0);
+  add('robe', cloth, 17 * w, 24, 11 * w, 0, 68, 0, Math.PI);
+  add('ball', cloth, 16 * w, 8, 10.5 * w, 0, 76, 0);
+  add('cyl', leather, 13 * w, 4, 10 * w, 0, 48, 0); add('box', steel, 5, 4, 2, 0, 48, 10 * w);
+  if (robed) add('robe', cloth, 20, 32, 15, 0, 32, 0);
+  add('cyl', skin, 4 * w, 7, 4 * w, 0, 82, 0);
+  add('ball', skin, 8.5, 10.5, 9, 0, 92, 1);
+  add('box', skin, 2.2, 4, 3, 0, 91, 9.5);
+  const eye = mat(0xffcc55, { emissive: type === 'necromancer' ? 0x44ff88 : 0xff5511, emissiveIntensity: type === 'demon' || type === 'necromancer' || type === 'orc' ? 2.5 : .2 });
+  for (const s of [-1, 1]) add('ball', eye, 1.3, 1.1, 1, s * 3.2, 94, 9);
+  let cape = null;
+  if (type !== 'knight' || true) {
+    cape = new THREE.Group(); cape.position.set(0, 76, -11 * w); torso.add(cape);
+    part(cape, 'box', c, 28 * w, 48, 2, 0, -24, -1);
   }
-  if (type === 'necromancer') for (const y of [52, 60, 68]) add('box', bone, 26, 3, 4, 0, y, 16);
+  const hand = arms[1][1], off = arms[0][1];
+  if (robed) {
+    add('cone', cloth, 13, 24, 13, 0, 105, -3, 0, -.3); add('ball', cloth, 11, 11, 10, 0, 94, -3);
+    if (type === 'warlock') add('cone', dark, 6, 16, 4, 0, 81, 6, Math.PI);
+    part(hand, 'cyl', wood, 1.8, 96, 1.8, 0, -4, 5);
+    part(hand, type === 'warlock' ? 'ball' : 'rock', type === 'warlock' ? mat(0xffaa44, { emissive: 0xff6600, emissiveIntensity: 2 }) : ivory, 6, 6, 6, 0, 47, 5);
+  }
+  if (type === 'necromancer') for (const y of [58, 64, 70]) add('box', ivory, 20, 2, 3, 0, y, 11);
   if (type === 'knight') {
-    add('cyl', metal, 14, 20, 14, 0, 94, 0); add('box', dark, 18, 3, 4, 0, 93, 13); add('box', c, 4, 10, 26, 0, 108, -2);
-    add('box', metal, 6, 66, 2, 34, 66, 12); add('box', wood, 20, 4, 6, 34, 36, 12);
-    add('box', c, 6, 40, 30, -37, 54, 8); add('ball', metal, 4, 8, 8, -41, 54, 8);
+    add('cyl', steel, 10.5, 15, 10.5, 0, 94, 0); add('ball', steel, 10.5, 7, 10.5, 0, 101, 0); add('box', dark, 14, 2.4, 3, 0, 94, 10); add('box', c, 3, 8, 18, 0, 109, -2);
+    add('box', c, 12, 30, 2, 0, 58, 11.5);
+    part(hand, 'box', steel, 4, 2.5, 52, 0, -20, 30); part(hand, 'box', wood, 15, 3, 4, 0, -20, 6);
+    part(off, 'box', c, 4, 36, 26, -6, -14, 4); part(off, 'ball', steel, 3, 6, 6, -9, -14, 4);
   }
   if (type === 'orc') {
-    for (const s of [-1, 1]) add('cone', bone, 2.5, 10, 2.5, s * 6, 84, 12);
-    add('cyl', wood, 3.5, 80, 3.5, 44, 56, 8, -.15); add('box', metal, 30, 26, 6, 55, 90, 8, -.15);
+    for (const s of [-1, 1]) { add('cone', ivory, 1.6, 7, 1.6, s * 4, 87, 9); add('cone', skin, 3, 11, 2, s * 10, 95, 0, -s * 1.2); }
+    part(hand, 'cyl', wood, 2.5, 56, 2.5, 0, -20, 20, 0, 1.5708); part(hand, 'box', steel, 4, 24, 18, 0, -12, 46);
   }
   if (type === 'ranger') {
-    add('cone', armor, 17, 26, 17, 0, 102, -4, 0, -.45); add('cyl', wood, 7, 44, 7, -12, 70, -22, .5);
-    for (const s of [-1, 1]) add('cyl', wood, 2, 44, 2, 36, 56 + s * 20, 10, s * .35);
-    add('cyl', bone, .6, 80, .6, 28, 56, 10);
+    add('cone', cloth, 12, 20, 12, 0, 103, -4, 0, -.5); add('ball', cloth, 10.5, 10.5, 9.5, 0, 94, -3);
+    add('cyl', leather, 5, 34, 5, -9, 70, -15, .5);
+    for (const t of [-1, 1]) part(off, 'cyl', wood, 1.4, 30, 1.4, -3, -20 + t * 14, 5, 0, -t * .35);
+    part(off, 'cyl', ivory, .4, 54, .4, -3, -20, 0);
   }
   if (type === 'demon') for (const s of [-1, 1]) {
-    add('cone', dark, 5, 26, 5, s * 11, 108, -2, -s * .6);
-    add('cone', mat(0x3a1012), 14, 66, 3, s * 42, 78, -22, -s * 1.1);
+    add('cone', dark, 3.5, 20, 3.5, s * 8, 105, -1, -s * .6);
+    add('cone', soft(0x2e0d10), 11, 56, 2.5, s * 32, 84, -18, -s * 1.15);
   }
   const ring = part(g, 'hoop', new THREE.MeshBasicMaterial({ color }), 44, 1, 44, 0, 2, 0); ring.castShadow = false;
-  const bubble = part(g, 'ball', new THREE.MeshBasicMaterial({ color: 0x88ccff, transparent: true, opacity: .25 }), 58, 70, 58, 0, 55, 0);
-  bubble.castShadow = false; g.userData = { body, bubble, ring };
+  const bubble = part(g, 'ball', new THREE.MeshBasicMaterial({ color: 0x88ccff, transparent: true, opacity: .25 }), 48, 66, 48, 0, 52, 0);
+  bubble.castShadow = false; g.userData = { body, torso, legs, arms, cape, bubble, ring };
   return g;
+}
+// walk cycle; amount fades between standing and walking
+function animate(u, moved, walking, now) {
+  u.amt = (u.amt || 0) + ((walking ? 1 : 0) - (u.amt || 0)) * .15;
+  u.step = (u.step || 0) + (walking ? Math.min(moved, 12) * .11 : 0);
+  const a = u.amt, idle = Math.sin(now * 2);
+  u.legs.forEach(([hip, knee], i) => {
+    const t = u.step + i * Math.PI;
+    hip.rotation.x = -Math.sin(t) * .75 * a; knee.rotation.x = Math.max(0, Math.cos(t)) * 1.1 * a;
+  });
+  u.arms.forEach(([shoulder, elbow], i) => {
+    shoulder.rotation.x = Math.sin(u.step + i * Math.PI) * .6 * a + idle * .03 * (1 - a);
+    elbow.rotation.x = -.25 - .3 * a;
+  });
+  u.body.position.y = Math.abs(Math.cos(u.step)) * 3.5 * a;
+  u.torso.rotation.x = .12 * a; u.torso.rotation.y = Math.sin(u.step) * .12 * a; u.torso.position.y = idle * .5 * (1 - a);
+  u.cape.rotation.x = .12 + a * (.45 + Math.sin(now * 11) * .08);
 }
 
 // arena tiles and rocks
@@ -136,9 +219,9 @@ function arena(S, R0) {
     if (solid(x, z, R0, shape)) list.push({ x, z, y: 0, set: null });
   }
   const side = mat(0x2b211d);
-  tiles = new THREE.InstancedMesh(GEO.box, [side, side, mat(0xffffff, { map: texture(floor, 1) }), side, side, side], list.length);
+  tiles = new THREE.InstancedMesh(GEO.box, [side, side, ground(floor), side, side, side], list.length);
   tiles.receiveShadow = true; tiles.frustumCulled = false; world.add(tiles);
-  sea.material.map = texture(out, 24); sea.material.needsUpdate = true;
+  const [hot, warm, cold, veins] = FLOW[out], U = flow.uniforms; U.hot.value.set(...hot); U.warm.value.set(...warm); U.cold.value.set(...cold); U.veins.value = veins;
   glow.color.set(out === 'lava' ? 0xff5a10 : out === 'water' ? 0x2080c0 : 0x6030c0);
 }
 const m4 = new THREE.Matrix4(), tint = new THREE.Color();
@@ -149,10 +232,9 @@ function sink(S) {
     const y = Math.abs(goal - t.y) < .5 ? goal : t.y + (goal - t.y) * .08;
     if (y === t.set) return;
     t.y = t.set = y; moved = true;
-    // small height and shade differences break up the grid
-    m4.makeScale(TILE - 2, 60, TILE - 2).setPosition(t.x, y - 30 - hash(t.x, t.z) * 3, t.z);
+        m4.makeScale(TILE, 60, TILE).setPosition(t.x, y - 30, t.z);
     tiles.setMatrixAt(i, m4);
-    tiles.setColorAt(i, y < -10 ? tint.setRGB(.5, .18, .1) : tint.setScalar(.82 + hash(t.z, t.x) * .18));
+    tiles.setColorAt(i, y < -10 ? tint.setRGB(.5, .18, .1) : tint.setScalar(1));
   });
   if (moved) { tiles.instanceMatrix.needsUpdate = true; if (tiles.instanceColor) tiles.instanceColor.needsUpdate = true; }
 }
@@ -181,7 +263,7 @@ export function scene(g, dpr, W, H, S, myId) {
   const me = S.P[myId], cfg = S.cfg, now = performance.now() / 1000, R0 = S.R0 || 1500;
   if (size !== [W, H, dpr].join()) { size = [W, H, dpr].join(); gl.setPixelRatio(Math.min(dpr, 2)); gl.setSize(W, H, false); }
   arena(S, R0); sink(S);
-  const t = sea.material.map; t.offset.set(now * .006 % 1, now * .004 % 1);
+  flow.uniforms.t.value = now;
   const seen = p => !(p.b.veil > 0) || p.id === myId || (cfg.teams > 1 && me && p.team === me.team);
   for (const [id, m] of players) if (!S.P[id]) { world.remove(m); players.delete(id); }
   for (const p of Object.values(S.P)) {
@@ -196,7 +278,8 @@ export function scene(g, dpr, W, H, S, myId) {
     if (walking) u.a = Math.atan2(p.ix, p.iy); else if (Math.hypot(dx, dy) > 30) u.a = Math.atan2(dx, dy);
     u.px = p.x; u.py = p.y;
     m.position.set(p.x, 0, p.y); m.scale.setScalar(2);
-    u.body.rotation.y = u.a; u.body.position.y = walking ? Math.abs(Math.sin(now * 9)) * 6 : 0;
+    let turn = u.a - u.body.rotation.y; turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+    u.body.rotation.y += turn * .3; animate(u, Math.hypot(dx, dy), walking, now);
     u.ring.scale.setScalar(p.id === myId ? 48 : 40); u.bubble.visible = p.b.ward > 0;
     const veiled = p.b.veil > 0;
     if (veiled !== !!u.veiled) {

@@ -6,7 +6,9 @@
 h3{margin:10px 0 4px;color:#fc8;font-size:14px}.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px}
 .g button{text-align:left;background:#2c2634;color:#eee;border:1px solid #665a75;border-radius:6px;padding:6px;font:12px system-ui,sans-serif;cursor:pointer}
 .g button:disabled{opacity:.55;cursor:default}.g b{font-size:13px}.g i{color:#9d9;font-style:normal;display:block}
-#opt{top:44px;right:8px}#opt label{display:flex;justify-content:space-between;gap:10px;margin:4px 0}</style>
+#opt{top:44px;right:8px}#opt{max-height:85vh;overflow:auto;min-width:250px}.chip{border-left:4px solid;background:#2c2634;border-radius:4px;padding:3px 6px;margin:3px 0}.chip[draggable=true]{cursor:grab}
+.teams{display:flex;gap:6px}.team{flex:1;min-width:110px;min-height:60px;border:1px dashed #665a75;border-radius:6px;padding:4px}
+#opt label{display:flex;justify-content:space-between;gap:10px;margin:4px 0}</style>
 <canvas id="c"></canvas>
 <div class="box" id="menu"><h2>CINDERFALL</h2><input id="nm" placeholder="Name" maxlength="12"> <select id="ch"></select><p><button id="mk">Create room</button>
 <p><input id="cd" placeholder="Code" maxlength="5"> <button id="jn">Join</button><p id="err"></p>
@@ -396,8 +398,31 @@ function lobbyHtml(me) {
   return Object.keys(OPT).map(k => select(k, opts(k), S.cfg[k], OPT[k][0], !Net.isHost)).join('') + '<hr>' +
     select('char', CHARS.map(c => [c, c]), me.char, 'Character') +
     (S.cfg.teams > 1 ? select('team', ['Blue', 'Red', 'Green'].slice(0, S.cfg.teams).map((t, i) => [i, t]), me.team, 'Team') : '') +
-    Object.values(S.P).map(p => `<div style="color:${S.cfg.teams > 1 ? TEAM[p.team] : p.col}">${p.name} (${p.char})</div>`).join('');
+    roster();
 }
+// everyone in the room; with teams on, the host drags names between columns
+function roster() {
+  const all = Object.values(S.P), teams = S.cfg.teams > 1;
+  const chip = p => `<div class="chip" data-id="${p.id}" draggable="${teams && Net.isHost}" style="border-color:${teams ? TEAM[p.team] : p.col}">${p.name} <small>${p.char}${p.id === 'h' ? ' · host' : ''}${p.id === Net.myId ? ' · you' : ''}</small></div>`;
+  const head = `<h3>In the room: ${all.length}/10</h3>`;
+  if (!teams) return head + all.map(chip).join('');
+  return head + `<div class="teams">` + ['Blue', 'Red', 'Green'].slice(0, S.cfg.teams).map((t, i) =>
+    `<div class="team" data-team="${i}"><b style="color:${TEAM[i]}">${t} (${all.filter(p => p.team === i).length})</b>${all.filter(p => p.team === i).map(chip).join('')}</div>`).join('') +
+    '</div>' + (Net.isHost ? '<button id="rand">Randomize teams</button> <small>or drag names</small>' : '');
+}
+$('#opt').ondragstart = e => e.dataTransfer.setData('text/plain', e.target.dataset.id);
+$('#opt').ondragover = e => { if (e.target.closest('.team')) e.preventDefault(); };
+$('#opt').ondrop = e => {
+  e.preventDefault();
+  const to = e.target.closest('.team'), p = S.P[e.dataTransfer.getData('text/plain')];
+  if (to && p && Net.isHost) p.team = +to.dataset.team;
+};
+$('#opt').onclick = e => {
+  if (e.target.id !== 'rand' || !Net.isHost) return;
+  const all = Object.values(S.P);
+  for (let i = all.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [all[i], all[j]] = [all[j], all[i]]; }
+  all.forEach((p, i) => p.team = i % S.cfg.teams);
+};
 $('#opt').onchange = e => {
   const k = e.target.dataset.o, v = e.target.value;
   e.target.blur();
