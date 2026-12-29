@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<meta charset="utf-8"><title>Cinderfall</title>
+<style>body{margin:0;overflow:hidden;background:#111;color:#eee;font:14px sans-serif}canvas{display:block}
+.box{position:fixed;background:#222d;padding:10px;border-radius:6px}#menu{top:40%;left:50%;transform:translate(-50%,-50%)}
+#shop{top:10px;right:10px}#shop button{display:block;width:210px;text-align:left;margin:2px}</style>
+<canvas id="c"></canvas>
+<div class="box" id="menu"><h2>CINDERFALL</h2><input id="nm" placeholder="Name" maxlength="12"><p><button id="mk">Create room</button>
+<p><input id="cd" placeholder="Code" maxlength="5"> <button id="jn">Join</button><p id="err"></p>
+WASD: move · Q/click, Space, E R C F T: cast at mouse</div>
+<div class="box" id="shop" hidden></div>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script type="module">
+import { Net, workerTimer } from './net.js';
+const $ = s => document.querySelector(s), cv = $('#c'), g = cv.getContext('2d');
+// spell numbers from the open-source Warlock Brawl; costs and ITEMS are guesses
+const ROUNDS = 9, DT = 1 / 30, MAXL = 7, FR = Math.pow(.96, DT / .035);
+const up = (a, b) => L => a + b * (L - 1), tbl = a => L => a[L - 1];
+const SPELLS = {
+  q: { n: 'Ember', cost: 6, cd: () => 4.8, dmg: up(70, 7), d: 'bolt' },
+  ' ': { n: 'Skip', cost: 7, cd: tbl([16, 13.5, 11.5, 10, 9, 8, 7]), range: up(770, 70), d: 'blink' },
+  e: { n: 'Zap', cost: 7, cd: up(16.5, -.6), dmg: up(70, 8), d: 'instant beam' },
+  r: { n: 'Comet', cost: 9, cd: up(20, -.5), dmg: up(110, 10), rad: tbl([225, 240, 255, 269, 282, 294, 304]), d: 'delayed blast' },
+  c: { n: 'Ward', cost: 8, cd: up(14, -1), d: 'block & reflect' },
+  f: { n: 'Seeker', cost: 8, cd: tbl([16.5, 14.5, 13, 12, 11, 10, 9]), dmg: up(70, 10), d: 'homing orb' },
+  t: { n: 'Recall', cost: 8, cd: tbl([16, 13.9, 12.5, 11.7, 11, 10.3, 9.6]), dmg: up(70, 6), d: 'returning disc' },
+};
+const ITEMS = { boots: { n: 'Boots (speed)', cost: 6 }, hide: { n: 'Hide (max HP)', cost: 7 }, cloak: { n: 'Cloak (lava resist)', cost: 7 } };
+const COL = ['#4af', '#fd4', '#6e6', '#e6e', '#4ee', '#f96', '#a8f', '#fff', '#9b5', '#f8a'];
+let S = { phase: 'lobby', round: 0, t: 0, R: 1500, P: {}, B: [] }, mouse = [0, 0], cam = [0, 0, 1];
+
+const hpMax = p => 1000 + 150 * p.lv.hide;
+function add(id, name) {
+  S.P[id] = { id, name, x: 0, y: 0, vx: 0, vy: 0, ix: 0, iy: 0, hp: 100, dmg: 0, gold: 30, score: 0, shield: 0, cd: {}, col: COL[Object.keys(S.P).length % 10], lv: { q: 1, ' ': 0, e: 0, r: 0, c: 0, f: 0, t: 0, boots: 0, hide: 0, cloak: 0 } };
+}
+function startRound() {
+  S.round++; S.phase = 'fight'; S.t = 0; S.B = [];
+  const l = Object.values(S.P);
+  S.R0 = S.R = (13 + l.length) * 100;
+  l.forEach((p, i) => { const a = i / l.length * 7 - .5; Object.assign(p, { x: Math.cos(a) * (S.R0 - 600), y: Math.sin(a) * (S.R0 - 600), vx: 0, vy: 0, hp: hpMax(p), dmg: 0, shield: 0, cd: {}, last: null }); });
+}
+// knockback: damage * 10, growing with points already taken
+function hit(p, from, dmg, ux, uy, f = 1) {
+  p.hp -= dmg;
+  const v = (dmg > 100 ? Math.sqrt(100 * dmg) : dmg) * 10 * (1 + p.dmg / 1000) * f;
+  p.dmg += dmg; p.vx += ux * v; p.vy += uy * v; 
+  if (from !== p.id) p.last = from;
+}
+function cast(p, k, x, y) {
+  const L = p.lv[k], s = SPELLS[k];
+  if (S.phase !== 'fight' || p.hp <= 0 || !L || p.cd[k] > 0) return;
+  p.cd[k] = s.cd(L);
+  const dx = x - p.x, dy = y - p.y, d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
+  const shot = o => S.B.push({ o: p.id, x: p.x, y: p.y, vx: ux * o.v, vy: uy * o.v, dmg: s.dmg(L), ...o });
+  if (k === 'q') shot({ v: 1000, r: 25, life: 1 });
+  else if (k === 'f') shot({ v: 800, r: 30, life: 5.6, home: 1 });
+  else if (k === 't') shot({ v: 1100, r: 38, life: 2.2, back: 1 });
+  else if (k === ' ') { const j = Math.min(d, s.range(L)); p.x += ux * j; p.y += uy * j; p.vx *= .8; p.vy *= .8; }
+  else if (k === 'c') p.shield = 1.2;
+  else if (k === 'r') { const j = Math.min(d, 1000); S.B.push({ o: p.id, x: p.x + ux * j, y: p.y + uy * j, r: s.rad(L), dmg: s.dmg(L), life: 1.5, meteor: 1 }); }
+  else {
+    let best = null, at = 600;
+    for (const o of Object.values(S.P)) {
+      const t = (o.x - p.x) * ux + (o.y - p.y) * uy, side = Math.abs((o.y - p.y) * ux - (o.x - p.x) * uy);
+      if (o !== p && o.hp > 0 && t > 0 && t < at && side < 57) { best = o; at = t; }
+    }
+    S.B.push({ o: p.id, x: p.x, y: p.y, x2: p.x + ux * at, y2: p.y + uy * at, r: 8, life: .15, beam: 1 });
+    if (best && !(best.shield > 0)) hit(best, p.id, s.dmg(L), ux, uy, .92);
+  }
+}
+function buy(p, k) {
+  const it = SPELLS[k] || ITEMS[k];
+  if (S.phase === 'shop' && it && p.lv[k] < (SPELLS[k] ? MAXL : 5) && p.gold >= it.cost) { p.gold -= it.cost; p.lv[k]++; }
+}
+function step() {
+  S.t += DT;
+  if (S.phase === 'shop') { if (S.t > 20) startRound(); return; }
+  if (S.phase !== 'fight') return;
+  S.R = Math.max(100, S.R0 - Math.floor(S.t / 10) * 100);
+  const all = Object.values(S.P);
+  for (const p of all) {
+    for (const k in p.cd) p.cd[k] -= DT;
+    if (p.hp <= 0) continue;
+    p.shield -= DT;
+    // walking adds to the push velocity, which fades by friction
+    const m = 210 * (1 + .08 * p.lv.boots) * DT / (Math.hypot(p.ix, p.iy) || 1);
+    p.x += p.ix * m; p.y += p.iy * m;
+    p.x += p.vx * DT; p.y += p.vy * DT; p.vx *= FR; p.vy *= FR; p.hp = Math.min(hpMax(p), p.hp + 5 * DT);
+    if (Math.hypot(p.x, p.y) > S.R) { const burn = 100 * (1 - .12 * p.lv.cloak) * DT; p.hp -= burn; p.dmg += burn * .5; }
+  }
+  S.B = S.B.filter(b => {
+    b.life -= DT;
+    if (b.beam) return b.life > 0;
+    if (b.meteor) {
+      if (b.life > 0) return true;
+      for (const p of all) {
+        const ox = p.x - b.x, oy = p.y - b.y, n = Math.hypot(ox, oy);
+        if (p.id !== b.o && p.hp > 0 && n < b.r && !(p.shield > 0)) hit(p, b.o, b.dmg - (b.dmg - 40) * n / b.r, ox / (n || 1), oy / (n || 1));
+      }
+      return false;
+    }
+    const own = S.P[b.o];
+    let to = null;
+    if (b.home) for (const p of all) if (p.id !== b.o && p.hp > 0 && (!to || Math.hypot(p.x - b.x, p.y - b.y) < Math.hypot(to.x - b.x, to.y - b.y))) to = p;
+    if (b.back && b.life < 1.4) to = own;
+    if (to) {
+      const n = Math.hypot(to.x - b.x, to.y - b.y) || 1, a = b.back ? 3000 * DT : 1600 * DT;
+      b.vx += (to.x - b.x) / n * a; b.vy += (to.y - b.y) / n * a;
+      const m = Math.min(1, 1000 / Math.hypot(b.vx, b.vy)); b.vx *= m; b.vy *= m;
+    }
+    b.x += b.vx * DT; b.y += b.vy * DT;
+    for (const p of all) {
+      if (p.id === b.o || p.hp <= 0 || Math.hypot(p.x - b.x, p.y - b.y) > b.r + 32) continue;
+      if (p.shield > 0) { b.o = p.id; b.vx *= -1; b.vy *= -1; return true; }
+      const v = Math.hypot(b.vx, b.vy) || 1; hit(p, b.o, b.dmg, b.vx / v, b.vy / v); return false;
+    }
+    return b.life > 0;
+  });
+  for (const p of all) if (p.hp <= 0 && p.hp > -999) {
+    p.hp = -999; const k = S.P[p.last]; if (k) { k.score += 1; }
+  }
+  const alive = all.filter(p => p.hp > 0);
+  if (alive.length <= (all.length > 1 ? 1 : 0)) {
+    if (alive[0]) { alive[0].score += 2; }
+    for (const p of all) p.gold += 10;
+    S.phase = S.round >= ROUNDS ? 'over' : 'shop'; S.t = 0; S.B = [];
+  }
+}
+
+// --- net ---
+Net.onJoin = (id, m) => { add(id, String(m.name).slice(0, 12)); if (S.phase === 'fight') S.P[id].hp = -999; };
+Net.onLeave = id => delete S.P[id];
+Net.onDisconnect = () => { alert('Host left'); location.reload(); };
+Net.onMessage = (id, m) => {
+  if (!Net.isHost) { S = m.S; return; }
+  const p = S.P[id]; if (!p) return;
+  if (m.t === 'dir') { p.ix = Math.sign(+m.x || 0); p.iy = Math.sign(+m.y || 0); }
+  if (m.t === 'cast' && SPELLS[m.k]) cast(p, m.k, +m.x || 0, +m.y || 0);
+  if (m.t === 'buy') buy(p, m.k);
+  if (m.t === 'start' && id === 'h' && (S.phase === 'lobby' || S.phase === 'over')) {
+    for (const q of Object.values(S.P)) { const { name, col } = q; add(q.id, name); Object.assign(S.P[q.id], { col }); }
+    S.round = 0; startRound();
+  }
+};
+async function enter(host) {
+  const name = $('#nm').value.trim() || 'Mage';
+  $('#err').textContent = 'Connecting...';
+  try {
+    if (host) { await Net.host(); add('h', name); let n = 0; workerTimer(1000 * DT, () => { step(); if (n++ % 2 === 0) Net.broadcast({ S }); }); }
+    else await Net.join($('#cd').value.trim(), { t: 'hello', name });
+    $('#menu').hidden = true;
+  } catch (e) { $('#err').textContent = e.message; }
+}
+$('#mk').onclick = () => enter(true);
+$('#jn').onclick = () => enter(false);
+
+// --- input ---
+const world = () => [(mouse[0] - cv.width / 2) / cam[2], (mouse[1] - cv.height / 2) / cam[2]];
+const held = new Set();
+const steer = () => Net.online && Net.send({ t: 'dir', x: held.has('KeyD') - held.has('KeyA'), y: held.has('KeyS') - held.has('KeyW') });
+onkeyup = e => { if (held.delete(e.code)) steer(); };
+onblur = () => { held.clear(); steer(); };
+onmousemove = e => mouse = [e.clientX, e.clientY];
+oncontextmenu = e => e.preventDefault();
+cv.onmousedown = e => { mouse = [e.clientX, e.clientY]; const [x, y] = world(); if (e.button === 0 && Net.online) Net.send({ t: 'cast', k: 'q', x, y }); };
+onkeydown = e => {
+  if (e.target.tagName === 'INPUT' || !Net.online) return;
+  const k = e.key.toLowerCase(), [x, y] = world();
+  if (/^Key[WASD]$/.test(e.code)) { e.preventDefault(); if (!held.has(e.code)) { held.add(e.code); steer(); } return; }
+  if (k === ' ') e.preventDefault();
+  if (SPELLS[k]) Net.send({ t: 'cast', k, x, y });
+  if (k === 'enter') Net.send({ t: 'start' });
+};
+let shopKey = '';
+$('#shop').onclick = e => e.target.dataset.k && Net.send({ t: 'buy', k: e.target.dataset.k });
+
+// --- draw ---
+function poly(x, y, r, n, col, rot = 0) {
+  g.beginPath(); for (let i = 0; i < n; i++) g.lineTo(x + Math.cos(rot + i / n * 6.283) * r, y + Math.sin(rot + i / n * 6.283) * r);
+  g.closePath(); g.fillStyle = col; g.fill();
+}
+function text(s, x, y, size = 14) { g.fillStyle = '#fff'; g.font = size + 'px sans-serif'; g.textAlign = 'center'; g.fillText(s, x, y); }
+function draw() {
+  requestAnimationFrame(draw);
+  const W = cv.width = innerWidth, H = cv.height = innerHeight, me = S.P[Net.myId];
+  cam[2] = Math.min(W, H) / ((S.R0 || 1500) * 2.2);
+  g.fillStyle = '#7a2208'; g.fillRect(0, 0, W, H);
+  g.save(); g.translate(W / 2, H / 2); g.scale(cam[2], cam[2]);
+  poly(0, 0, S.R, 24, '#454049');
+  for (const p of Object.values(S.P)) {
+    if (p.hp <= 0 || S.phase === 'lobby') continue;
+    if (p.shield > 0) poly(p.x, p.y, 48, 12, '#8cf8');
+    poly(p.x, p.y, 32, p.id === Net.myId ? 6 : 5, p.col);
+    g.fillStyle = '#000'; g.fillRect(p.x - 40, p.y - 58, 80, 10);
+    g.fillStyle = '#5d5'; g.fillRect(p.x - 40, p.y - 58, 80 * p.hp / hpMax(p), 6);
+    text(p.name, p.x, p.y - 68, 34);
+  }
+  for (const b of S.B) {
+    if (b.beam) { g.strokeStyle = '#cdf'; g.lineWidth = 10; g.beginPath(); g.moveTo(b.x, b.y); g.lineTo(b.x2, b.y2); g.stroke(); }
+    else if (b.meteor) poly(b.x, b.y, b.r, 16, '#f624');
+    else poly(b.x, b.y, b.r, b.back ? 4 : 3, b.home ? '#c6f' : '#fa3', S.t * 9);
+  }
+  g.restore();
+  if (!Net.online) return;
+  const l = Object.values(S.P).sort((a, b) => b.score - a.score);
+  l.forEach((p, i) => { g.fillStyle = p.col; g.fillRect(10, 40 + i * 20, 10, 10); g.textAlign = 'left'; g.fillStyle = '#fff'; g.font = '14px sans-serif'; g.fillText(`${p.name}  ${p.score}`, 26, 50 + i * 20); });
+  const msg = S.phase === 'lobby' ? `Room ${Net.code} · ${l.length} player(s) · host presses Enter`
+    : S.phase === 'shop' ? `Shop: next round in ${Math.ceil(20 - S.t)}s`
+    : S.phase === 'over' ? `${l[0]?.name} wins! Host: Enter to replay` : `Round ${S.round}/${ROUNDS} · ${Net.code}`;
+  text(msg, W / 2, 24, 18);
+  if (me) text(Object.entries(SPELLS).filter(([k]) => me.lv[k]).map(([k, s]) => `${k === ' ' ? 'SPACE' : k.toUpperCase()} ${s.n} ${me.cd[k] > 0 ? me.cd[k].toFixed(1) : '✓'}`).join('    '), W / 2, H - 14, 16);
+  const shop = $('#shop'), key = S.phase === 'shop' && me ? JSON.stringify([me.gold, me.lv]) : '';
+  shop.hidden = !key;
+  if (key && key !== shopKey) shop.innerHTML = `<b>Gold: ${me.gold}</b>` + Object.entries({ ...SPELLS, ...ITEMS }).map(([k, s]) =>
+    `<button data-k="${k}" ${me.lv[k] >= (SPELLS[k] ? MAXL : 5) || me.gold < s.cost ? 'disabled' : ''}>${s.n} ${me.lv[k]}/${SPELLS[k] ? MAXL : 5} · ${s.cost}g${s.d ? ' · ' + s.d : ''}</button>`).join('');
+  shopKey = key;
+}
+draw();
+</script>
