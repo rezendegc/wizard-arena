@@ -1,143 +1,295 @@
 <!DOCTYPE html>
 <meta charset="utf-8"><title>Cinderfall</title>
-<style>body{margin:0;overflow:hidden;background:#111;color:#eee;font:14px sans-serif}canvas{display:block}
-.box{position:fixed;background:#222d;padding:10px;border-radius:6px}#menu{top:40%;left:50%;transform:translate(-50%,-50%)}
-#shop{top:10px;right:10px}#shop button{display:block;width:210px;text-align:left;margin:2px}</style>
+<style>body{margin:0;overflow:hidden;background:#111;color:#eee;font:13px sans-serif}canvas{display:block}
+.box{position:fixed;background:#222e;padding:10px;border-radius:6px}#menu{top:40%;left:50%;transform:translate(-50%,-50%)}
+#shop{top:40px;right:8px;width:400px;max-height:85vh;overflow:auto}#shop button{margin:1px;font-size:12px}#shop div{margin-top:6px;color:#fc8}</style>
 <canvas id="c"></canvas>
 <div class="box" id="menu"><h2>CINDERFALL</h2><input id="nm" placeholder="Name" maxlength="12"><p><button id="mk">Create room</button>
 <p><input id="cd" placeholder="Code" maxlength="5"> <button id="jn">Join</button><p id="err"></p>
-WASD: move · Q/click, Space, E R C F T: cast at mouse</div>
+WASD: move · mouse aims · Q/click, X, E, Space, R, C, F, T, G, H</div>
 <div class="box" id="shop" hidden></div>
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script type="module">
 import { Net, workerTimer } from './net.js';
 const $ = s => document.querySelector(s), cv = $('#c'), g = cv.getContext('2d');
-// spell numbers from the open-source Warlock Brawl; costs and ITEMS are guesses
-const ROUNDS = 9, DT = 1 / 30, MAXL = 7, FR = Math.pow(.96, DT / .035);
-const up = (a, b) => L => a + b * (L - 1), tbl = a => L => a[L - 1];
-const SPELLS = {
-  q: { n: 'Ember', cost: 6, cd: () => 4.8, dmg: up(70, 7), d: 'bolt' },
-  ' ': { n: 'Skip', cost: 7, cd: tbl([16, 13.5, 11.5, 10, 9, 8, 7]), range: up(770, 70), d: 'blink' },
-  e: { n: 'Zap', cost: 7, cd: up(16.5, -.6), dmg: up(70, 8), d: 'instant beam' },
-  r: { n: 'Comet', cost: 9, cd: up(20, -.5), dmg: up(110, 10), rad: tbl([225, 240, 255, 269, 282, 294, 304]), d: 'delayed blast' },
-  c: { n: 'Ward', cost: 8, cd: up(14, -1), d: 'block & reflect' },
-  f: { n: 'Seeker', cost: 8, cd: tbl([16.5, 14.5, 13, 12, 11, 10, 9]), dmg: up(70, 10), d: 'homing orb' },
-  t: { n: 'Recall', cost: 8, cd: tbl([16, 13.9, 12.5, 11.7, 11, 10.3, 9.6]), dmg: up(70, 6), d: 'returning disc' },
+const ROUNDS = 9, SHOP = 30, DT = 1 / 30, FR = Math.pow(.96, DT / .035);
+const step_ = (a, b) => L => a + b * (L - 1), tb = (...a) => L => a[L - 1];
+const costs = (from, n = 6) => Array.from({ length: n }, (_, i) => from + i);
+// id: [name, slot, buy price, upgrade prices, cooldown, damage, help]
+// slot 0 = Ember, 'n' = Nova; slots 1-6 allow one spell each
+const SP = {};
+const def = (id, name, slot, buy, up, cd, dmg, help) => SP[id] = { id, name, slot, buy, up, cd, dmg, help };
+def('ember', 'Ember', 0, 0, [7, 7, 7, 7, 7, 7], () => 4.8, step_(70, 7), 'bolt');
+def('nova', 'Nova', 'n', 7, [7, 7], () => 5, step_(90, 20), 'blast around you, also hurts you');
+def('disc', 'Disc', 1, 11, costs(7), tb(16, 13.9, 12.5, 11.7, 11, 10.3, 9.6), step_(70, 6), 'returns');
+def('zap', 'Zap', 1, 11, costs(8), step_(16.5, -.6), step_(70, 8), 'instant beam');
+def('seeker', 'Seeker', 1, 11, costs(8), tb(16.5, 14.5, 13, 12, 11, 10, 9), step_(70, 10), 'homing');
+def('pair', 'Pair', 1, 12, costs(7), tb(16, 13.9, 12.5, 11.7, 11, 10.3, 9.6), step_(44, 4.7), 'two bolts');
+def('skip', 'Skip', 2, 12, costs(6), tb(16, 13.5, 11.5, 10, 9, 8, 7), () => 0, 'blink');
+def('charge', 'Charge', 2, 11, costs(6), tb(16.5, 14.5, 13, 12, 11, 10, 9), step_(50, 5), 'dash into enemies');
+def('trade', 'Trade', 2, 11, costs(6), tb(15.8, 13.3, 11.3, 9.8, 8.8, 7.8, 7), () => 0, 'swap places');
+def('scatter', 'Scatter', 3, 14, costs(6), step_(15.5, -.75), step_(33, 3), 'fan of bolts');
+def('siphon', 'Siphon', 3, 14, costs(6), step_(22, -1), step_(60, 10), 'curves back, steals speed');
+def('rico', 'Ricochet', 3, 14, costs(6), step_(19, -1), step_(54, 8), 'jumps between foes');
+def('rhythm', 'Rhythm', 3, 13, costs(6), tb(23.5, 22, 21, 20.5, 20, 19.5, 19), step_(60, 7), 'a hit resets it, +10 per streak');
+def('veil', 'Veil', 4, 14, costs(6), tb(29, 26, 23.5, 21, 19.5, 18.5, 17.5), step_(54, 6), 'invisible, faster, strikes on touch');
+def('comet', 'Comet', 4, 14, costs(6), step_(20, -.5), step_(110, 10), 'delayed blast');
+def('burst', 'Burst', 4, 15, costs(7), step_(24, -1), step_(30, 5), 'splits on impact');
+def('boulder', 'Boulder', 4, 14, costs(6), step_(19, -1), step_(45, 15), 'grows as it rolls');
+def('ward', 'Ward', 5, 12, costs(6), step_(14, -1), () => 0, 'reflects shots');
+def('surge', 'Surge', 5, 12, costs(6), step_(21, -1), () => 0, 'absorbs damage, speed');
+def('rewind', 'Rewind', 5, 11, costs(5), step_(19, -1.5), () => 0, 'snap back after 2s');
+def('well', 'Well', 6, 12, costs(7), step_(21, -.5), step_(20, 13.33), 'pulls foes');
+def('snare', 'Snare', 6, 12, costs(6), tb(24, 20, 17, 15, 13, 12, 10.5), () => 0, 'roots and weakens');
+def('slow', 'Slowfield', 6, 12, costs(6), tb(23, 21, 20, 19, 18, 17, 16), () => 0, 'slows time in an area');
+def('lode', 'Lodestone', 6, 14, costs(5), step_(22, -1), () => 0, 'target attracts shots');
+def('pillar', 'Pillar', 6, 13, costs(5), step_(26, -2), () => 0, 'raise a rock');
+def('tether', 'Tether', 6, 12, costs(6), step_(17, -2), step_(12, 8), 'drag a foe to you');
+const KEY = { 0: 'q', n: 'x', 1: 'e', 2: ' ', 3: 'r', 4: 'c', 5: 'f', 6: 't' };
+// id: [name, price per level, max, help]
+const IT = {
+  life: ['Life ring', 4, 5, '+HP'], curse: ['Cursed ring', 4, 2, '+HP, less push, longer debuffs'], cape: ['Cape', 3, 3, 'regen'],
+  armor: ['Armor', 6, 3, 'less push'], boots: ['Boots', 5, 3, 'speed'], watch: ['Watch', 2, 2, 'shorter debuffs'],
+  redir: ['Redirector', 8, 1, 'G: steer your shot'], pact: ['Pact', 10, 1, 'H: stronger, slowing shots'],
+  mdur: ['Duration mastery', 5, 5, '+8%'], mrng: ['Range mastery', 5, 5, '+8%'], mlife: ['Lifesteal mastery', 5, 5, '+8%'], mall: ['All masteries', 13, 5, 'one of each'],
 };
-const ITEMS = { boots: { n: 'Boots (speed)', cost: 6 }, hide: { n: 'Hide (max HP)', cost: 7 }, cloak: { n: 'Cloak (lava resist)', cost: 7 } };
 const COL = ['#4af', '#fd4', '#6e6', '#e6e', '#4ee', '#f96', '#a8f', '#fff', '#9b5', '#f8a'];
-let S = { phase: 'lobby', round: 0, t: 0, R: 1500, P: {}, B: [] }, mouse = [0, 0], cam = [0, 0, 1];
+let S = { phase: 'lobby', round: 0, t: 0, R: 1500, P: {}, B: [], Z: [], O: [] }, mouse = [0, 0], scale = 1;
 
-const hpMax = p => 1000 + 150 * p.lv.hide;
+const hpMax = p => 1000 + ([0, 100, 190, 270, 340, 400][p.lv.life || 0]) + 100 * (p.lv.curse || 0);
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const foes = id => Object.values(S.P).filter(o => o.id !== id && o.hp > 0);
+const near = (from, list) => list.reduce((a, o) => !a || dist(from, o) < dist(from, a) ? o : a, null);
+const debuff = (p, k, t) => p.b[k] = t * (1 - [0, .35, .45][p.lv.watch || 0] + [0, .25, .3][p.lv.curse || 0]);
+const fresh = () => ({ ember: 1 });
 function add(id, name) {
-  S.P[id] = { id, name, x: 0, y: 0, vx: 0, vy: 0, ix: 0, iy: 0, hp: 100, dmg: 0, gold: 30, score: 0, shield: 0, cd: {}, col: COL[Object.keys(S.P).length % 10], lv: { q: 1, ' ': 0, e: 0, r: 0, c: 0, f: 0, t: 0, boots: 0, hide: 0, cloak: 0 } };
+  S.P[id] = { id, name, x: 0, y: 0, vx: 0, vy: 0, ix: 0, iy: 0, hp: 1000, dmg: 0, gold: 30, score: 0, cd: {}, b: {}, col: COL[Object.keys(S.P).length % 10], lv: fresh() };
 }
 function startRound() {
-  S.round++; S.phase = 'fight'; S.t = 0; S.B = [];
   const l = Object.values(S.P);
+  S.round++; S.phase = 'fight'; S.t = 0; S.B = []; S.Z = []; S.O = [];
   S.R0 = S.R = (13 + l.length) * 100;
-  l.forEach((p, i) => { const a = i / l.length * 7 - .5; Object.assign(p, { x: Math.cos(a) * (S.R0 - 600), y: Math.sin(a) * (S.R0 - 600), vx: 0, vy: 0, hp: hpMax(p), dmg: 0, shield: 0, cd: {}, last: null }); });
-}
-// knockback: damage * 10, growing with points already taken
-function hit(p, from, dmg, ux, uy, f = 1) {
-  p.hp -= dmg;
-  const v = (dmg > 100 ? Math.sqrt(100 * dmg) : dmg) * 10 * (1 + p.dmg / 1000) * f;
-  p.dmg += dmg; p.vx += ux * v; p.vy += uy * v; 
-  if (from !== p.id) p.last = from;
-}
-function cast(p, k, x, y) {
-  const L = p.lv[k], s = SPELLS[k];
-  if (S.phase !== 'fight' || p.hp <= 0 || !L || p.cd[k] > 0) return;
-  p.cd[k] = s.cd(L);
-  const dx = x - p.x, dy = y - p.y, d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
-  const shot = o => S.B.push({ o: p.id, x: p.x, y: p.y, vx: ux * o.v, vy: uy * o.v, dmg: s.dmg(L), ...o });
-  if (k === 'q') shot({ v: 1000, r: 25, life: 1 });
-  else if (k === 'f') shot({ v: 800, r: 30, life: 5.6, home: 1 });
-  else if (k === 't') shot({ v: 1100, r: 38, life: 2.2, back: 1 });
-  else if (k === ' ') { const j = Math.min(d, s.range(L)); p.x += ux * j; p.y += uy * j; p.vx *= .8; p.vy *= .8; }
-  else if (k === 'c') p.shield = 1.2;
-  else if (k === 'r') { const j = Math.min(d, 1000); S.B.push({ o: p.id, x: p.x + ux * j, y: p.y + uy * j, r: s.rad(L), dmg: s.dmg(L), life: 1.5, meteor: 1 }); }
-  else {
-    let best = null, at = 600;
-    for (const o of Object.values(S.P)) {
-      const t = (o.x - p.x) * ux + (o.y - p.y) * uy, side = Math.abs((o.y - p.y) * ux - (o.x - p.x) * uy);
-      if (o !== p && o.hp > 0 && t > 0 && t < at && side < 57) { best = o; at = t; }
-    }
-    S.B.push({ o: p.id, x: p.x, y: p.y, x2: p.x + ux * at, y2: p.y + uy * at, r: 8, life: .15, beam: 1 });
-    if (best && !(best.shield > 0)) hit(best, p.id, s.dmg(L), ux, uy, .92);
+  const a0 = Math.random() * 7;
+  l.forEach((p, i) => { const a = a0 + i / l.length * 6.283; Object.assign(p, { x: Math.cos(a) * (S.R0 - 600), y: Math.sin(a) * (S.R0 - 600), vx: 0, vy: 0, hp: hpMax(p), dmg: 0, cd: {}, b: {}, last: null, streak: 0, back: null, dash: null }); });
+  // 2-8 random rocks per round
+  for (let n = 2 + Math.random() * 7 | 0; n > 0; n--) {
+    const o = { x: (Math.random() - .5) * 2000, y: (Math.random() - .5) * 2000, r: 60 };
+    if (l.every(p => dist(p, o) > 200)) S.O.push(o);
   }
 }
+// push = damage * 10, growing with damage already taken
+function hit(p, from, dmg, ux = 0, uy = 0, f = 1) {
+  const a = S.P[from];
+  if (a && a !== p && a.b.pact > 0) { dmg *= 1.3; debuff(p, 'slowed', 2); }
+  if (p.b.surge > 0) { const eat = Math.min(dmg, p.absorb); p.absorb -= eat; dmg -= eat; p.haste += eat; }
+  const kbr = 1 - [0, .12, .18, .22][p.lv.armor || 0] - (p.lv.curse ? .15 : 0) + (p.b.loose > 0 ? .25 : 0);
+  p.hp -= dmg;
+  const v = (dmg > 100 ? Math.sqrt(100 * dmg) : dmg) * 10 * (1 + p.dmg / 1000) * f * kbr;
+  p.dmg += dmg; p.vx += ux * v; p.vy += uy * v;
+  if (a && a !== p) { p.last = from; if (a.hp > 0) a.hp = Math.min(hpMax(a), a.hp + dmg * .08 * (a.lv.mlife || 0)); }
+}
+function blast(x, y, r, max, min, owner) {
+  for (const p of foes(owner)) {
+    const n = Math.hypot(p.x - x, p.y - y);
+    if (n < r && !(p.b.ward > 0)) hit(p, owner, max - (max - min) * n / r, (p.x - x) / (n || 1), (p.y - y) / (n || 1));
+  }
+  S.Z.push({ k: 'flash', x, y, r, life: .2 });
+}
+function shot(p, ux, uy, o) {
+  const s = { o: p.id, x: p.x, y: p.y, vx: ux * o.v, vy: uy * o.v, r: 25, kb: 1, age: 0, seen: [], ...o };
+  S.B.push(s); return s;
+}
+function cast(p, slot, x, y) {
+  if (S.phase !== 'fight' || p.hp <= 0) return;
+  const dx = x - p.x, dy = y - p.y, d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
+  if (slot === 'g' || slot === 'h') {
+    const k = slot === 'g' ? 'redir' : 'pact';
+    if (!p.lv[k] || p.cd[k] > 0) return;
+    if (k === 'pact') { p.b.pact = 5; p.cd[k] = 20; return; }
+    const s = near({ x, y }, S.B.filter(b => b.o === p.id && b.v));
+    if (!s) return;
+    const n = Math.hypot(x - s.x, y - s.y) || 1, v = Math.hypot(s.vx, s.vy);
+    s.vx = (x - s.x) / n * v; s.vy = (y - s.y) / n * v; s.life += .5; p.cd[k] = 12; debuff(p, 'loose', 2);
+    return;
+  }
+  const s = Object.values(SP).find(s => String(s.slot) === String(slot) && p.lv[s.id]);
+  if (!s || p.cd[s.id] > 0) return;
+  const L = p.lv[s.id], dur = 1 + .08 * (p.lv.mdur || 0), rng = 1 + .08 * (p.lv.mrng || 0), D = s.dmg(L);
+  p.cd[s.id] = s.cd(L);
+  const bolt = o => shot(p, ux, uy, { dmg: D, v: 1000, life: rng, id: s.id, ...o });
+  const spread = (a, o) => { const c = Math.cos(a), n = Math.sin(a); shot(p, ux * c - uy * n, ux * n + uy * c, { dmg: D, v: 1000, life: rng, id: s.id, ...o }); };
+  switch (s.id) {
+    case 'ember': bolt({}); break;
+    case 'nova': blast(p.x, p.y, 250, D, D * .75, p.id); p.hp = Math.max(1, p.hp - D); break;
+    case 'disc': bolt({ v: 1100, r: 38, life: 2.2 * rng, ret: .7, pierce: 1 }); break;
+    case 'zap': {
+      let best = null, at = 600 * rng;
+      for (const o of foes(p.id)) {
+        const t = (o.x - p.x) * ux + (o.y - p.y) * uy;
+        if (t > 0 && t < at && Math.abs((o.y - p.y) * ux - (o.x - p.x) * uy) < 57) { best = o; at = t; }
+      }
+      S.Z.push({ k: 'beam', x: p.x, y: p.y, x2: p.x + ux * at, y2: p.y + uy * at, life: .15 });
+      if (best && !(best.b.ward > 0)) hit(best, p.id, D, ux, uy, .92);
+      break;
+    }
+    case 'seeker': bolt({ v: 800, r: 30, life: 5.6 * rng, home: 1 }); break;
+    case 'pair': spread(-.09, {}); spread(.09, {}); break;
+    case 'skip': { const j = Math.min(d, (700 + 70 * L) * rng); p.x += ux * j; p.y += uy * j; p.vx *= .8; p.vy *= .8; break; }
+    case 'charge': p.vx = p.vy = 0; p.dash = { x: ux * 1300, y: uy * 1300, t: Math.min(d, 900 * rng) / 1300, dmg: D }; break;
+    case 'trade': bolt({ v: 1983, r: 40, life: Math.min(d / 1983, .47 * rng), swap: 1, dmg: 0 }); break;
+    case 'scatter': for (let i = -2; i <= 2; i++) spread(i * .14, { v: 900, life: .75 * rng, r: 18 }); break;
+    case 'siphon': bolt({ v: 700, life: Math.min(d, 850 * rng) / 700 + 1.2, turn: Math.min(d, 850 * rng) / 700, steal: (3 + L) * dur }); break;
+    case 'rico': bolt({ v: 900, bounce: 3 }); break;
+    case 'rhythm': bolt({ v: 900, r: 35, dmg: D + 10 * p.streak, rhythm: 1 }); break;
+    case 'veil': p.b.veil = 2.6 * dur; p.strike = D; break;
+    case 'comet': { const j = Math.min(d, 1000 * rng); S.Z.push({ k: 'comet', o: p.id, x: p.x + ux * j, y: p.y + uy * j, r: [225, 240, 255, 269, 282, 294, 304][L - 1], dmg: D, life: 1.15 }); break; }
+    case 'burst': bolt({ v: 900, r: 35, split: 6 }); break;
+    case 'boulder': bolt({ v: 450, r: 73 + 2 * L, life: 1.3 * rng, dmg: 30 + 5 * (L - 1), grow: D }); break;
+    case 'ward': p.b.ward = 1.2 * dur; break;
+    case 'surge': p.b.surge = (5.5 + .5 * L) * dur; p.absorb = 30 + 20 * L; p.haste = 35; break;
+    case 'rewind': p.b.rewind = 2; p.back = { x: p.x, y: p.y }; break;
+    case 'well': bolt({ v: 300, r: 30, life: 3 * rng, pull: 470 + 30 * L, pierce: 1 }); break;
+    case 'snare': bolt({ r: 39, life: 1.1 * rng, snare: (4.25 + .25 * L) * dur, dmg: 0 }); break;
+    case 'slow': { const j = Math.min(d, 700 * rng); S.Z.push({ k: 'slow', o: p.id, x: p.x + ux * j, y: p.y + uy * j, r: 190 + 10 * L, f: .44 - .04 * L, life: 4.5 * dur }); break; }
+    case 'lode': bolt({ v: 800, r: 36, life: 1.2 * rng, lode: (3 + .5 * L) * dur, dmg: 0 }); break;
+    case 'pillar': { const j = Math.min(d, (575 + 75 * L) * rng); S.O.push({ x: p.x + ux * j, y: p.y + uy * j, r: 60, life: 4 * dur }); break; }
+    case 'tether': bolt({ v: 950, r: 35, life: .9 * rng, tether: 1 }); break;
+  }
+}
+const slotFree = (p, s) => !Object.values(SP).some(o => o.slot === s.slot && o !== s && p.lv[o.id]);
+function price(p, k) {
+  const s = SP[k], L = p.lv[k] || 0;
+  if (s) return !slotFree(p, s) || L > s.up.length ? null : L ? s.up[L - 1] : s.buy;
+  if (k === 'mall') return ['mdur', 'mrng', 'mlife'].some(m => (p.lv[m] || 0) >= 5) ? null : 13;
+  return IT[k] && L < IT[k][2] ? IT[k][1] : null;
+}
 function buy(p, k) {
-  const it = SPELLS[k] || ITEMS[k];
-  if (S.phase === 'shop' && it && p.lv[k] < (SPELLS[k] ? MAXL : 5) && p.gold >= it.cost) { p.gold -= it.cost; p.lv[k]++; }
+  const c = price(p, k);
+  if (S.phase !== 'shop' || c === null || p.gold < c) return;
+  p.gold -= c;
+  for (const i of k === 'mall' ? ['mdur', 'mrng', 'mlife'] : [k]) p.lv[i] = (p.lv[i] || 0) + 1;
+}
+const timeAt = (o, owner) => S.Z.reduce((f, z) => z.k === 'slow' && z.o !== owner && dist(o, z) < z.r ? Math.min(f, z.f) : f, 1);
+function bump(o, r) {
+  for (const k of S.O) {
+    const n = dist(o, k), m = k.r + r;
+    if (n < m && n > 0) { o.x = k.x + (o.x - k.x) / n * m; o.y = k.y + (o.y - k.y) / n * m; }
+  }
+}
+function stepPlayer(p) {
+  const dt = DT * timeAt(p, p.id);
+  for (const k in p.cd) p.cd[k] -= DT;
+  const was = p.b.rewind;
+  for (const k in p.b) p.b[k] -= DT;
+  if (was > 0 && p.b.rewind <= 0 && p.back) { p.x = p.back.x; p.y = p.back.y; p.vx = p.vy = 0; }
+  if (p.b.snared > 0) p.dmg += 5 * DT;
+  else {
+    let v = 210 + [0, 18, 29, 40][p.lv.boots || 0];
+    if (p.b.veil > 0) v += 200;
+    if (p.b.surge > 0) v += p.haste;
+    if (p.b.fast > 0) v += 60;
+    if (p.b.slowed > 0) v *= .7;
+    const m = v * dt / (Math.hypot(p.ix, p.iy) || 1);
+    p.x += p.ix * m; p.y += p.iy * m;
+  }
+  if (p.dash) {
+    p.x += p.dash.x * dt; p.y += p.dash.y * dt; p.dash.t -= dt;
+    const o = foes(p.id).find(o => dist(o, p) < 92);
+    if (o) hit(o, p.id, p.dash.dmg, p.dash.x / 1300, p.dash.y / 1300);
+    if (o || p.dash.t <= 0) p.dash = null;
+  }
+  if (p.b.veil > 0) {
+    const o = foes(p.id).find(o => dist(o, p) < 70);
+    if (o) { const n = dist(o, p) || 1; hit(o, p.id, p.strike, (o.x - p.x) / n, (o.y - p.y) / n); p.b.veil = 0; }
+  }
+  p.x += p.vx * dt; p.y += p.vy * dt; const fr = Math.pow(FR, dt / DT); p.vx *= fr; p.vy *= fr;
+  bump(p, 32);
+  p.hp = Math.min(hpMax(p), p.hp + (5 + [0, 1.5, 2.5, 3.5][p.lv.cape || 0]) * DT);
+  if (Math.hypot(p.x, p.y) > S.R) { p.hp -= 100 * DT; p.dmg += 50 * DT; }
+}
+function stepShot(b) {
+  const dt = DT * timeAt(b, b.o), own = S.P[b.o], others = foes(b.o);
+  b.life -= dt; b.age += dt;
+  const steer = (to, a) => {
+    if (!to) return;
+    const n = dist(to, b) || 1, v = Math.hypot(b.vx, b.vy);
+    b.vx += (to.x - b.x) / n * a * dt; b.vy += (to.y - b.y) / n * a * dt;
+    const m = Math.min(1, v / Math.hypot(b.vx, b.vy)); b.vx *= m; b.vy *= m;
+  };
+  if (b.home) steer(near(b, others), 1600);
+  if (b.ret && b.age > b.ret) steer(own, 4000);
+  if (b.turn && b.age > b.turn) steer(own, 4000);
+  const magnet = near(b, others.filter(p => p.b.magnet > 0 && dist(p, b) < 500));
+  if (magnet) steer(magnet, 2500);
+  b.x += b.vx * dt; b.y += b.vy * dt;
+  if (b.grow) { const k = Math.min(1, b.age / 1.2); b.r += 40 * dt; b.dmg = 30 + (b.grow - 30) * k; }
+  if (b.pull) for (const p of others) {
+    const n = dist(p, b);
+    if (n < 300 && n > 10) { p.vx += (b.x - p.x) / n * b.pull * 2 * dt; p.vy += (b.y - p.y) / n * b.pull * 2 * dt; if (!(p.b.ward > 0)) { p.hp -= b.dmg * dt; p.dmg += b.dmg * dt; p.last = b.o; } }
+  }
+  let dead = b.life <= 0;
+  if (!b.pull && S.O.some(o => dist(o, b) < o.r + b.r)) dead = true;
+  for (const p of b.pull ? [] : others) {
+    if (b.seen.includes(p.id) || dist(p, b) > b.r + 32) continue;
+    if (p.b.ward > 0) { b.o = p.id; b.vx *= -1; b.vy *= -1; return true; }
+    const v = Math.hypot(b.vx, b.vy) || 1, ux = b.vx / v, uy = b.vy / v;
+    if (b.swap && own) { [own.x, own.y, p.x, p.y] = [p.x, p.y, own.x, own.y]; return false; }
+    if (b.dmg) hit(p, b.o, b.dmg, ux, uy, b.kb);
+    if (b.snare) debuff(p, 'snared', b.snare);
+    if (b.lode) debuff(p, 'magnet', b.lode);
+    if (b.steal && own) { debuff(p, 'slowed', b.steal); own.b.fast = b.steal; }
+    if (b.tether && own) { const n = dist(own, p) || 1; p.vx += (own.x - p.x) / n * 1400; p.vy += (own.y - p.y) / n * 1400; }
+    if (b.rhythm && own) { own.cd.rhythm = 0; own.streak++; b.rhythm = 0; }
+    b.seen.push(p.id);
+    if (b.bounce > 0) {
+      const next = near(p, others.filter(o => !b.seen.includes(o.id)));
+      if (next) { b.bounce--; const n = dist(next, p) || 1; b.vx = (next.x - p.x) / n * v; b.vy = (next.y - p.y) / n * v; b.life = 1.2; return true; }
+    }
+    if (!b.pierce) { dead = true; break; }
+  }
+  if (!dead) return true;
+  if (b.swap && own) { own.x = b.x; own.y = b.y; }
+  if (b.rhythm && own) own.streak = 0;
+  if (b.split) for (let i = 0; i < b.split; i++) { const a = i / b.split * 6.283; S.B.push({ ...b, split: 0, seen: [...b.seen], vx: Math.cos(a) * 900, vy: Math.sin(a) * 900, r: 20, life: .6, age: 0 }); }
+  return false;
 }
 function step() {
   S.t += DT;
-  if (S.phase === 'shop') { if (S.t > 20) startRound(); return; }
+  if (S.phase === 'shop') { if (S.t > SHOP) startRound(); return; }
   if (S.phase !== 'fight') return;
   S.R = Math.max(100, S.R0 - Math.floor(S.t / 10) * 100);
   const all = Object.values(S.P);
-  for (const p of all) {
-    for (const k in p.cd) p.cd[k] -= DT;
-    if (p.hp <= 0) continue;
-    p.shield -= DT;
-    // walking adds to the push velocity, which fades by friction
-    const m = 210 * (1 + .08 * p.lv.boots) * DT / (Math.hypot(p.ix, p.iy) || 1);
-    p.x += p.ix * m; p.y += p.iy * m;
-    p.x += p.vx * DT; p.y += p.vy * DT; p.vx *= FR; p.vy *= FR; p.hp = Math.min(hpMax(p), p.hp + 5 * DT);
-    if (Math.hypot(p.x, p.y) > S.R) { const burn = 100 * (1 - .12 * p.lv.cloak) * DT; p.hp -= burn; p.dmg += burn * .5; }
-  }
-  S.B = S.B.filter(b => {
-    b.life -= DT;
-    if (b.beam) return b.life > 0;
-    if (b.meteor) {
-      if (b.life > 0) return true;
-      for (const p of all) {
-        const ox = p.x - b.x, oy = p.y - b.y, n = Math.hypot(ox, oy);
-        if (p.id !== b.o && p.hp > 0 && n < b.r && !(p.shield > 0)) hit(p, b.o, b.dmg - (b.dmg - 40) * n / b.r, ox / (n || 1), oy / (n || 1));
-      }
-      return false;
-    }
-    const own = S.P[b.o];
-    let to = null;
-    if (b.home) for (const p of all) if (p.id !== b.o && p.hp > 0 && (!to || Math.hypot(p.x - b.x, p.y - b.y) < Math.hypot(to.x - b.x, to.y - b.y))) to = p;
-    if (b.back && b.life < 1.4) to = own;
-    if (to) {
-      const n = Math.hypot(to.x - b.x, to.y - b.y) || 1, a = b.back ? 3000 * DT : 1600 * DT;
-      b.vx += (to.x - b.x) / n * a; b.vy += (to.y - b.y) / n * a;
-      const m = Math.min(1, 1000 / Math.hypot(b.vx, b.vy)); b.vx *= m; b.vy *= m;
-    }
-    b.x += b.vx * DT; b.y += b.vy * DT;
-    for (const p of all) {
-      if (p.id === b.o || p.hp <= 0 || Math.hypot(p.x - b.x, p.y - b.y) > b.r + 32) continue;
-      if (p.shield > 0) { b.o = p.id; b.vx *= -1; b.vy *= -1; return true; }
-      const v = Math.hypot(b.vx, b.vy) || 1; hit(p, b.o, b.dmg, b.vx / v, b.vy / v); return false;
-    }
-    return b.life > 0;
+  for (const p of all) if (p.hp > 0) stepPlayer(p);
+  S.Z = S.Z.filter(z => {
+    z.life -= DT;
+    if (z.life > 0) return true;
+    if (z.k === 'comet') blast(z.x, z.y, z.r, z.dmg, 40, z.o);
+    return false;
   });
-  for (const p of all) if (p.hp <= 0 && p.hp > -999) {
-    p.hp = -999; const k = S.P[p.last]; if (k) { k.score += 1; }
-  }
+  S.O = S.O.filter(o => o.life === undefined || (o.life -= DT) > 0);
+  const flying = S.B; S.B = [];
+  const kept = flying.filter(stepShot); S.B = kept.concat(S.B);
+  for (const p of all) if (p.hp <= 0 && p.hp > -999) { p.hp = -999; const k = S.P[p.last]; if (k) k.score++; }
   const alive = all.filter(p => p.hp > 0);
   if (alive.length <= (all.length > 1 ? 1 : 0)) {
-    if (alive[0]) { alive[0].score += 2; }
+    if (alive[0]) alive[0].score += 2;
     for (const p of all) p.gold += 10;
-    S.phase = S.round >= ROUNDS ? 'over' : 'shop'; S.t = 0; S.B = [];
+    S.phase = S.round >= ROUNDS ? 'over' : 'shop'; S.t = 0; S.B = []; S.Z = [];
   }
 }
 
 // --- net ---
-Net.onJoin = (id, m) => { add(id, String(m.name).slice(0, 12)); if (S.phase === 'fight') S.P[id].hp = -999; };
+Net.onJoin = (id, m) => { add(id, String(m.name).replace(/[<>&]/g, '').slice(0, 12)); if (S.phase === 'fight') S.P[id].hp = -999; };
 Net.onLeave = id => delete S.P[id];
 Net.onDisconnect = () => { alert('Host left'); location.reload(); };
 Net.onMessage = (id, m) => {
   if (!Net.isHost) { S = m.S; return; }
   const p = S.P[id]; if (!p) return;
   if (m.t === 'dir') { p.ix = Math.sign(+m.x || 0); p.iy = Math.sign(+m.y || 0); }
-  if (m.t === 'cast' && SPELLS[m.k]) cast(p, m.k, +m.x || 0, +m.y || 0);
+  if (m.t === 'cast') cast(p, m.c, +m.x || 0, +m.y || 0);
   if (m.t === 'buy') buy(p, m.k);
   if (m.t === 'start' && id === 'h' && (S.phase === 'lobby' || S.phase === 'over')) {
-    for (const q of Object.values(S.P)) { const { name, col } = q; add(q.id, name); Object.assign(S.P[q.id], { col }); }
+    for (const q of Object.values(S.P)) Object.assign(q, { gold: 30, score: 0, lv: fresh() });
     S.round = 0; startRound();
   }
 };
@@ -154,64 +306,82 @@ $('#mk').onclick = () => enter(true);
 $('#jn').onclick = () => enter(false);
 
 // --- input ---
-const world = () => [(mouse[0] - cv.width / 2) / cam[2], (mouse[1] - cv.height / 2) / cam[2]];
+const world = () => [(mouse[0] - cv.width / 2) / scale, (mouse[1] - cv.height / 2) / scale];
+const fire = c => { const [x, y] = world(); Net.send({ t: 'cast', c, x, y }); };
 const held = new Set();
 const steer = () => Net.online && Net.send({ t: 'dir', x: held.has('KeyD') - held.has('KeyA'), y: held.has('KeyS') - held.has('KeyW') });
-onkeyup = e => { if (held.delete(e.code)) steer(); };
-onblur = () => { held.clear(); steer(); };
 onmousemove = e => mouse = [e.clientX, e.clientY];
 oncontextmenu = e => e.preventDefault();
-cv.onmousedown = e => { mouse = [e.clientX, e.clientY]; const [x, y] = world(); if (e.button === 0 && Net.online) Net.send({ t: 'cast', k: 'q', x, y }); };
+cv.onmousedown = e => { mouse = [e.clientX, e.clientY]; if (e.button === 0 && Net.online) fire(0); };
+onkeyup = e => { if (held.delete(e.code)) steer(); };
+onblur = () => { held.clear(); steer(); };
 onkeydown = e => {
   if (e.target.tagName === 'INPUT' || !Net.online) return;
-  const k = e.key.toLowerCase(), [x, y] = world();
   if (/^Key[WASD]$/.test(e.code)) { e.preventDefault(); if (!held.has(e.code)) { held.add(e.code); steer(); } return; }
+  const k = e.key.toLowerCase();
   if (k === ' ') e.preventDefault();
-  if (SPELLS[k]) Net.send({ t: 'cast', k, x, y });
-  if (k === 'enter') Net.send({ t: 'start' });
+  if (k === 'enter') return Net.send({ t: 'start' });
+  if (k === 'g' || k === 'h') return fire(k);
+  const slot = Object.keys(KEY).find(s => KEY[s] === k);
+  if (slot !== undefined) fire(slot);
 };
 let shopKey = '';
 $('#shop').onclick = e => e.target.dataset.k && Net.send({ t: 'buy', k: e.target.dataset.k });
+function shopHtml(me) {
+  const btn = (k, name, help, max) => {
+    const c = price(me, k);
+    return `<button data-k="${k}" title="${help}" ${c === null || me.gold < c ? 'disabled' : ''}>${name} ${me.lv[k] || 0}${max ? '/' + max : ''}${c === null ? '' : ' · ' + c + 'g'}</button>`;
+  };
+  return `<b>Gold: ${me.gold}</b> (hover for help)` + Object.keys(KEY).map(s => `<div>${KEY[s] === ' ' ? 'SPACE' : KEY[s].toUpperCase()}</div>` +
+    Object.values(SP).filter(o => String(o.slot) === s).map(o => btn(o.id, o.name, o.help, o.up.length + 1)).join('')).join('') +
+    '<div>Items and masteries</div>' + Object.entries(IT).map(([k, i]) => btn(k, i[0], i[3], k === 'mall' ? 0 : i[2])).join('');
+}
 
 // --- draw ---
 function poly(x, y, r, n, col, rot = 0) {
   g.beginPath(); for (let i = 0; i < n; i++) g.lineTo(x + Math.cos(rot + i / n * 6.283) * r, y + Math.sin(rot + i / n * 6.283) * r);
   g.closePath(); g.fillStyle = col; g.fill();
 }
-function text(s, x, y, size = 14) { g.fillStyle = '#fff'; g.font = size + 'px sans-serif'; g.textAlign = 'center'; g.fillText(s, x, y); }
+function text(s, x, y, size = 14, col = '#fff') { g.fillStyle = col; g.font = size + 'px sans-serif'; g.textAlign = 'center'; g.fillText(s, x, y); }
+const LOOK = { ember: ['#fa3', 3], disc: ['#ddd', 4], seeker: ['#c6f', 3], trade: ['#4fc', 6], siphon: ['#6f8', 5], boulder: ['#cde', 9], well: ['#739', 10], snare: ['#a74', 5], lode: ['#f55', 4], tether: ['#ff8', 6] };
 function draw() {
   requestAnimationFrame(draw);
   const W = cv.width = innerWidth, H = cv.height = innerHeight, me = S.P[Net.myId];
-  cam[2] = Math.min(W, H) / ((S.R0 || 1500) * 2.2);
+  scale = Math.min(W, H) / ((S.R0 || 1500) * 2.2);
   g.fillStyle = '#7a2208'; g.fillRect(0, 0, W, H);
-  g.save(); g.translate(W / 2, H / 2); g.scale(cam[2], cam[2]);
+  g.save(); g.translate(W / 2, H / 2); g.scale(scale, scale);
   poly(0, 0, S.R, 24, '#454049');
+  for (const z of S.Z) {
+    if (z.k === 'beam') { g.strokeStyle = '#cdf'; g.lineWidth = 12; g.beginPath(); g.moveTo(z.x, z.y); g.lineTo(z.x2, z.y2); g.stroke(); }
+    else poly(z.x, z.y, z.r, 20, z.k === 'slow' ? '#48f4' : z.k === 'flash' ? '#fc59' : '#f624');
+  }
+  for (const o of S.O) poly(o.x, o.y, o.r, 7, '#8a817a');
   for (const p of Object.values(S.P)) {
-    if (p.hp <= 0 || S.phase === 'lobby') continue;
-    if (p.shield > 0) poly(p.x, p.y, 48, 12, '#8cf8');
+    if (p.hp <= 0 || S.phase === 'lobby' || (p.b.veil > 0 && p.id !== Net.myId)) continue;
+    if (p.b.ward > 0) poly(p.x, p.y, 48, 12, '#8cf8');
+    if (p.b.magnet > 0) poly(p.x, p.y, 46, 4, '#f558');
+    if (p.b.snared > 0) poly(p.x, p.y, 44, 6, '#a748');
     poly(p.x, p.y, 32, p.id === Net.myId ? 6 : 5, p.col);
     g.fillStyle = '#000'; g.fillRect(p.x - 40, p.y - 58, 80, 10);
-    g.fillStyle = '#5d5'; g.fillRect(p.x - 40, p.y - 58, 80 * p.hp / hpMax(p), 6);
+    g.fillStyle = '#5d5'; g.fillRect(p.x - 40, p.y - 58, 80 * p.hp / hpMax(p), 10);
     text(p.name, p.x, p.y - 68, 34);
   }
-  for (const b of S.B) {
-    if (b.beam) { g.strokeStyle = '#cdf'; g.lineWidth = 10; g.beginPath(); g.moveTo(b.x, b.y); g.lineTo(b.x2, b.y2); g.stroke(); }
-    else if (b.meteor) poly(b.x, b.y, b.r, 16, '#f624');
-    else poly(b.x, b.y, b.r, b.back ? 4 : 3, b.home ? '#c6f' : '#fa3', S.t * 9);
-  }
+  for (const b of S.B) { const [col, n] = LOOK[b.id] || ['#f84', 3]; poly(b.x, b.y, b.r, n, col, S.t * 9); }
   g.restore();
   if (!Net.online) return;
   const l = Object.values(S.P).sort((a, b) => b.score - a.score);
-  l.forEach((p, i) => { g.fillStyle = p.col; g.fillRect(10, 40 + i * 20, 10, 10); g.textAlign = 'left'; g.fillStyle = '#fff'; g.font = '14px sans-serif'; g.fillText(`${p.name}  ${p.score}`, 26, 50 + i * 20); });
+  l.forEach((p, i) => { g.textAlign = 'left'; g.fillStyle = p.col; g.font = '14px sans-serif'; g.fillText(`${p.name}  ${p.score}`, 10, 50 + i * 20); });
   const msg = S.phase === 'lobby' ? `Room ${Net.code} · ${l.length} player(s) · host presses Enter`
-    : S.phase === 'shop' ? `Shop: next round in ${Math.ceil(20 - S.t)}s`
+    : S.phase === 'shop' ? `Shop: next round in ${Math.ceil(SHOP - S.t)}s`
     : S.phase === 'over' ? `${l[0]?.name} wins! Host: Enter to replay` : `Round ${S.round}/${ROUNDS} · ${Net.code}`;
   text(msg, W / 2, 24, 18);
-  if (me) text(Object.entries(SPELLS).filter(([k]) => me.lv[k]).map(([k, s]) => `${k === ' ' ? 'SPACE' : k.toUpperCase()} ${s.n} ${me.cd[k] > 0 ? me.cd[k].toFixed(1) : '✓'}`).join('    '), W / 2, H - 14, 16);
+  if (me) {
+    const bar = Object.values(SP).filter(s => me.lv[s.id]).map(s => [KEY[s.slot], s.name, s.id]).concat([['g', 'Redirector', 'redir'], ['h', 'Pact', 'pact']].filter(a => me.lv[a[2]]));
+    text(bar.map(([k, n, id]) => `${k === ' ' ? 'SPACE' : k.toUpperCase()} ${n} ${me.cd[id] > 0 ? me.cd[id].toFixed(1) : '✓'}`).join('   '), W / 2, H - 14, 15);
+  }
   const shop = $('#shop'), key = S.phase === 'shop' && me ? JSON.stringify([me.gold, me.lv]) : '';
   shop.hidden = !key;
-  if (key && key !== shopKey) shop.innerHTML = `<b>Gold: ${me.gold}</b>` + Object.entries({ ...SPELLS, ...ITEMS }).map(([k, s]) =>
-    `<button data-k="${k}" ${me.lv[k] >= (SPELLS[k] ? MAXL : 5) || me.gold < s.cost ? 'disabled' : ''}>${s.n} ${me.lv[k]}/${SPELLS[k] ? MAXL : 5} · ${s.cost}g${s.d ? ' · ' + s.d : ''}</button>`).join('');
+  if (key && key !== shopKey) shop.innerHTML = shopHtml(me);
   shopKey = key;
 }
 draw();
