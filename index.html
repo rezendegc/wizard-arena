@@ -8,6 +8,7 @@
 <p><input id="cd" placeholder="Code" maxlength="5"> <button id="jn">Join</button><p id="err"></p>
 WASD: move · mouse aims · Q/click, X, E, Space, R, C, F, T, G, H</div>
 <div class="box" id="shop" hidden></div>
+<div class="box" id="opt" style="top:40px;right:8px" hidden>Rocks: <select id="rocks"><option value="0">None</option><option value="3">Few (3)</option><option value="r">Random (2-8)</option></select></div>
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script type="module">
 import { Net, workerTimer } from './net.js';
@@ -71,8 +72,9 @@ function startRound() {
   S.R0 = S.R = (13 + l.length) * 100;
   const a0 = Math.random() * 7;
   l.forEach((p, i) => { const a = a0 + i / l.length * 6.283; Object.assign(p, { x: Math.cos(a) * (S.R0 - 600), y: Math.sin(a) * (S.R0 - 600), vx: 0, vy: 0, hp: hpMax(p), dmg: 0, cd: {}, b: {}, last: null, streak: 0, back: null, dash: null }); });
-  // 2-8 random rocks per round
-  for (let n = 2 + Math.random() * 7 | 0; n > 0; n--) {
+  // rocks per round, chosen by the host
+  const rocks = $('#rocks').value;
+  for (let n = rocks === 'r' ? 2 + Math.random() * 7 | 0 : +rocks; n > 0; n--) {
     const o = { x: (Math.random() - .5) * 2000, y: (Math.random() - .5) * 2000, r: 60 };
     if (l.every(p => dist(p, o) > 200)) S.O.push(o);
   }
@@ -304,6 +306,7 @@ async function enter(host) {
 }
 $('#mk').onclick = () => enter(true);
 $('#jn').onclick = () => enter(false);
+$('#rocks').onchange = e => e.target.blur();
 
 // --- input ---
 const world = () => [(mouse[0] - cv.width / 2) / scale, (mouse[1] - cv.height / 2) / scale];
@@ -316,7 +319,7 @@ cv.onmousedown = e => { mouse = [e.clientX, e.clientY]; if (e.button === 0 && Ne
 onkeyup = e => { if (held.delete(e.code)) steer(); };
 onblur = () => { held.clear(); steer(); };
 onkeydown = e => {
-  if (e.target.tagName === 'INPUT' || !Net.online) return;
+  if (/INPUT|SELECT/.test(e.target.tagName) || !Net.online) return;
   if (/^Key[WASD]$/.test(e.code)) { e.preventDefault(); if (!held.has(e.code)) { held.add(e.code); steer(); } return; }
   const k = e.key.toLowerCase();
   if (k === ' ') e.preventDefault();
@@ -368,6 +371,7 @@ function draw() {
   }
   for (const b of S.B) { const [col, n] = LOOK[b.id] || ['#f84', 3]; poly(b.x, b.y, b.r, n, col, S.t * 9); }
   g.restore();
+  $('#opt').hidden = !(Net.online && Net.isHost && (S.phase === 'lobby' || S.phase === 'over'));
   if (!Net.online) return;
   const l = Object.values(S.P).sort((a, b) => b.score - a.score);
   l.forEach((p, i) => { g.textAlign = 'left'; g.fillStyle = p.col; g.font = '14px sans-serif'; g.fillText(`${p.name}  ${p.score}`, 10, 50 + i * 20); });
