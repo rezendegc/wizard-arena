@@ -6,6 +6,7 @@ const TILE = 96, HOLE = 420;
 export function shapeK(shape, a) {
   if (shape === 'square') return .9 / Math.max(Math.abs(Math.cos(a)), Math.abs(Math.sin(a)));
   if (shape === 'hexagon') return .91 / Math.cos(((a % 1.0472) + 1.0472) % 1.0472 - .5236);
+  if (shape === 'octagon') return .95 / Math.cos(((a % .7854) + .7854) % .7854 - .3927);
   if (shape === 'star') return .7 + 1.2 * Math.abs((((a + 1.5708) / 1.2566) % 1 + 1) % 1 - .5);
   return shape === 'ring' ? 1.1 : 1;
 }
