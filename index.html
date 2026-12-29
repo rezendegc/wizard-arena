@@ -1,19 +1,24 @@
 <!DOCTYPE html>
 <meta charset="utf-8"><title>Cinderfall</title>
-<style>body{margin:0;overflow:hidden;background:#111;color:#eee;font:13px sans-serif}canvas{display:block}
-.box{position:fixed;background:#222e;padding:10px;border-radius:6px}#menu{top:40%;left:50%;transform:translate(-50%,-50%)}
-#shop{top:40px;right:8px;width:400px;max-height:85vh;overflow:auto}#shop button{margin:1px;font-size:12px}#shop div{margin-top:6px;color:#fc8}</style>
+<style>body{margin:0;overflow:hidden;background:#111;color:#eee;font:14px system-ui,sans-serif}canvas{display:block;width:100vw;height:100vh}
+.box{position:fixed;background:#1b1720f2;padding:12px;border:1px solid #6a5630;border-radius:8px}#menu{top:40%;left:50%;transform:translate(-50%,-50%)}
+#shop{top:44px;left:50%;transform:translateX(-50%);width:min(900px,94vw);max-height:80vh;overflow:auto}
+h3{margin:10px 0 4px;color:#fc8;font-size:14px}.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px}
+.g button{text-align:left;background:#2c2634;color:#eee;border:1px solid #665a75;border-radius:6px;padding:6px;font:12px system-ui,sans-serif;cursor:pointer}
+.g button:disabled{opacity:.55;cursor:default}.g b{font-size:13px}.g i{color:#9d9;font-style:normal;display:block}
+#opt{top:44px;right:8px}#opt label{display:flex;justify-content:space-between;gap:10px;margin:4px 0}</style>
 <canvas id="c"></canvas>
-<div class="box" id="menu"><h2>CINDERFALL</h2><input id="nm" placeholder="Name" maxlength="12"><p><button id="mk">Create room</button>
+<div class="box" id="menu"><h2>CINDERFALL</h2><input id="nm" placeholder="Name" maxlength="12"> <select id="ch"></select><p><button id="mk">Create room</button>
 <p><input id="cd" placeholder="Code" maxlength="5"> <button id="jn">Join</button><p id="err"></p>
-WASD: move · mouse aims · Q/click, X, E, Space, R, C, F, T, G, H</div>
+WASD: move · mouse aims · Q/click, X, E, Space, R, C, F, T, G, H · wheel: zoom · Esc: back to lobby (host)</div>
 <div class="box" id="shop" hidden></div>
-<div class="box" id="opt" style="top:40px;right:8px" hidden>Rocks: <select id="rocks"><option value="0">None</option><option value="3">Few (3)</option><option value="r">Random (2-8)</option></select></div>
+<div class="box" id="opt" hidden></div>
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script type="module">
 import { Net, workerTimer } from './net.js';
+import { CHARS, TEAM, shapeK, outside, view, unproject, scene } from './render.js';
 const $ = s => document.querySelector(s), cv = $('#c'), g = cv.getContext('2d');
-const ROUNDS = 9, SHOP = 30, DT = 1 / 30, FR = Math.pow(.96, DT / .035);
+const DT = 1 / 30, FR = Math.pow(.96, DT / .035);
 const step_ = (a, b) => L => a + b * (L - 1), tb = (...a) => L => a[L - 1];
 const costs = (from, n = 6) => Array.from({ length: n }, (_, i) => from + i);
 // id: [name, slot, buy price, upgrade prices, cooldown, damage, help]
@@ -55,28 +60,40 @@ const IT = {
   mdur: ['Duration mastery', 5, 5, '+8%'], mrng: ['Range mastery', 5, 5, '+8%'], mlife: ['Lifesteal mastery', 5, 5, '+8%'], mall: ['All masteries', 13, 5, 'one of each'],
 };
 const COL = ['#4af', '#fd4', '#6e6', '#e6e', '#4ee', '#f96', '#a8f', '#fff', '#9b5', '#f8a'];
-let S = { phase: 'lobby', round: 0, t: 0, R: 1500, P: {}, B: [], Z: [], O: [] }, mouse = [0, 0], scale = 1;
+// host settings: [label, [value, text]...]
+const OPT = {
+  rounds: ['Rounds', [9, 3, 5, 7, 12, 15, 20]], time: ['Round time', [[0, 'Classic shrink'], [45, '45s'], [60, '60s'], [90, '90s'], [120, '2 min'], [180, '3 min']]],
+  shop: ['Shop time', [[30, '30s'], [20, '20s'], [45, '45s'], [60, '60s']]], teams: ['Mode', [[1, 'Free for all'], [2, '2 teams'], [3, '3 teams']]],
+  shape: ['Arena', ['round', 'square', 'hexagon', 'star', 'ring']], floor: ['Floor', ['stone', 'grass', 'sand', 'snow']], outside: ['Outside', ['lava', 'water', 'void']],
+  rocks: ['Rocks', [[0, 'None'], [3, 'Few'], ['r', 'Random']]],
+};
+const opts = k => OPT[k][1].map(o => Array.isArray(o) ? o : [o, String(o)]);
+const cfg = Object.fromEntries(Object.keys(OPT).map(k => [k, opts(k)[0][0]]));
+let S = { cfg, phase: 'lobby', round: 0, t: 0, R: 1500, P: {}, B: [], Z: [], O: [] }, mouse = [0, 0], cam = { s: 1, fx: 0, fy: 0 }, zoom = 1;
 
 const hpMax = p => 1000 + ([0, 100, 190, 270, 340, 400][p.lv.life || 0]) + 100 * (p.lv.curse || 0);
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-const foes = id => Object.values(S.P).filter(o => o.id !== id && o.hp > 0);
+const isFoe = (a, b) => a !== b && (S.cfg.teams < 2 || S.P[a]?.team !== S.P[b]?.team);
+const foes = id => Object.values(S.P).filter(o => o.hp > 0 && isFoe(id, o.id));
 const near = (from, list) => list.reduce((a, o) => !a || dist(from, o) < dist(from, a) ? o : a, null);
 const debuff = (p, k, t) => p.b[k] = t * (1 - [0, .35, .45][p.lv.watch || 0] + [0, .25, .3][p.lv.curse || 0]);
 const fresh = () => ({ ember: 1 });
-function add(id, name) {
-  S.P[id] = { id, name, x: 0, y: 0, vx: 0, vy: 0, ix: 0, iy: 0, hp: 1000, dmg: 0, gold: 30, score: 0, cd: {}, b: {}, col: COL[Object.keys(S.P).length % 10], lv: fresh() };
+function add(id, name, char) {
+  const n = Object.keys(S.P).length;
+  S.P[id] = { id, name: String(name).replace(/[<>&"]/g, '').slice(0, 12), char: CHARS.includes(char) ? char : 'wizard', team: n % 3 % Math.max(2, S.cfg.teams), max: 1000, x: 0, y: 0, vx: 0, vy: 0, ix: 0, iy: 0, hp: 1000, dmg: 0, gold: 30, score: 0, cd: {}, b: {}, col: COL[n % 10], lv: fresh() };
 }
 function startRound() {
   const l = Object.values(S.P);
   S.round++; S.phase = 'fight'; S.t = 0; S.B = []; S.Z = []; S.O = [];
   S.R0 = S.R = (13 + l.length) * 100;
-  const a0 = Math.random() * 7;
-  l.forEach((p, i) => { const a = a0 + i / l.length * 6.283; Object.assign(p, { x: Math.cos(a) * (S.R0 - 600), y: Math.sin(a) * (S.R0 - 600), vx: 0, vy: 0, hp: hpMax(p), dmg: 0, cd: {}, b: {}, last: null, streak: 0, back: null, dash: null }); });
+  const a0 = Math.random() * 7, sr = Math.min(S.R0 - 600, S.R0 * .6);
+  if (S.cfg.teams > 1) l.sort((a, b) => a.team - b.team);
+  l.forEach((p, i) => { const a = a0 + i / l.length * 6.283; Object.assign(p, { x: Math.cos(a) * sr, y: Math.sin(a) * sr, max: hpMax(p), vx: 0, vy: 0, hp: hpMax(p), dmg: 0, cd: {}, b: {}, last: null, streak: 0, back: null, dash: null }); });
   // rocks per round, chosen by the host
-  const rocks = $('#rocks').value;
+  const rocks = S.cfg.rocks;
   for (let n = rocks === 'r' ? 2 + Math.random() * 7 | 0 : +rocks; n > 0; n--) {
     const o = { x: (Math.random() - .5) * 2000, y: (Math.random() - .5) * 2000, r: 60 };
-    if (l.every(p => dist(p, o) > 200)) S.O.push(o);
+    if (!outside(o.x, o.y, S.R0 * .9, S.cfg.shape) && l.every(p => dist(p, o) > 200)) S.O.push(o);
   }
 }
 // push = damage * 10, growing with damage already taken
@@ -171,7 +188,7 @@ function buy(p, k) {
   p.gold -= c;
   for (const i of k === 'mall' ? ['mdur', 'mrng', 'mlife'] : [k]) p.lv[i] = (p.lv[i] || 0) + 1;
 }
-const timeAt = (o, owner) => S.Z.reduce((f, z) => z.k === 'slow' && z.o !== owner && dist(o, z) < z.r ? Math.min(f, z.f) : f, 1);
+const timeAt = (o, owner) => S.Z.reduce((f, z) => z.k === 'slow' && isFoe(z.o, owner) && dist(o, z) < z.r ? Math.min(f, z.f) : f, 1);
 function bump(o, r) {
   for (const k of S.O) {
     const n = dist(o, k), m = k.r + r;
@@ -207,7 +224,8 @@ function stepPlayer(p) {
   p.x += p.vx * dt; p.y += p.vy * dt; const fr = Math.pow(FR, dt / DT); p.vx *= fr; p.vy *= fr;
   bump(p, 32);
   p.hp = Math.min(hpMax(p), p.hp + (5 + [0, 1.5, 2.5, 3.5][p.lv.cape || 0]) * DT);
-  if (Math.hypot(p.x, p.y) > S.R) { p.hp -= 100 * DT; p.dmg += 50 * DT; }
+  p.max = hpMax(p);
+  if (outside(p.x, p.y, S.R, S.cfg.shape)) { p.hp -= 100 * DT; p.dmg += 50 * DT; }
 }
 function stepShot(b) {
   const dt = DT * timeAt(b, b.o), own = S.P[b.o], others = foes(b.o);
@@ -257,9 +275,10 @@ function stepShot(b) {
 }
 function step() {
   S.t += DT;
-  if (S.phase === 'shop') { if (S.t > SHOP) startRound(); return; }
+  if (S.phase === 'shop') { if (S.t > S.cfg.shop) startRound(); return; }
   if (S.phase !== 'fight') return;
-  S.R = Math.max(100, S.R0 - Math.floor(S.t / 10) * 100);
+  const T = S.cfg.time, hold = T * .15;
+  S.R = !T ? Math.max(100, S.R0 - Math.floor(S.t / 10) * 100) : S.t > T ? 0 : S.R0 * Math.min(1, 1 - .9 * (S.t - hold) / (T - hold));
   const all = Object.values(S.P);
   for (const p of all) if (p.hp > 0) stepPlayer(p);
   S.Z = S.Z.filter(z => {
@@ -272,20 +291,24 @@ function step() {
   const flying = S.B; S.B = [];
   const kept = flying.filter(stepShot); S.B = kept.concat(S.B);
   for (const p of all) if (p.hp <= 0 && p.hp > -999) { p.hp = -999; const k = S.P[p.last]; if (k) k.score++; }
-  const alive = all.filter(p => p.hp > 0);
-  if (alive.length <= (all.length > 1 ? 1 : 0)) {
-    if (alive[0]) alive[0].score += 2;
-    for (const p of all) p.gold += 10;
-    S.phase = S.round >= ROUNDS ? 'over' : 'shop'; S.t = 0; S.B = []; S.Z = [];
+  const side = p => S.cfg.teams > 1 ? p.team : p.id;
+  const alive = new Set(all.filter(p => p.hp > 0).map(side));
+  if (alive.size <= (new Set(all.map(side)).size > 1 ? 1 : 0)) {
+    for (const p of all) { p.gold += 10; if (alive.has(side(p))) p.score += 2; }
+    S.phase = S.round >= S.cfg.rounds ? 'over' : 'shop'; S.t = 0; S.B = []; S.Z = [];
   }
 }
 
 // --- net ---
-Net.onJoin = (id, m) => { add(id, String(m.name).replace(/[<>&]/g, '').slice(0, 12)); if (S.phase === 'fight') S.P[id].hp = -999; };
+Net.onJoin = (id, m) => { add(id, m.name, m.char); if (S.phase === 'fight') S.P[id].hp = -999; };
 Net.onLeave = id => delete S.P[id];
 Net.onDisconnect = () => { alert('Host left'); location.reload(); };
 Net.onMessage = (id, m) => {
   if (!Net.isHost) { S = m.S; return; }
+  if (m.t === 'pick' && S.P[id] && (S.phase === 'lobby' || S.phase === 'over')) {
+    if (CHARS.includes(m.char)) S.P[id].char = m.char;
+    if ([0, 1, 2].includes(m.team)) S.P[id].team = m.team;
+  }
   const p = S.P[id]; if (!p) return;
   if (m.t === 'dir') { p.ix = Math.sign(+m.x || 0); p.iy = Math.sign(+m.y || 0); }
   if (m.t === 'cast') cast(p, m.c, +m.x || 0, +m.y || 0);
@@ -299,20 +322,21 @@ async function enter(host) {
   const name = $('#nm').value.trim() || 'Mage';
   $('#err').textContent = 'Connecting...';
   try {
-    if (host) { await Net.host(); add('h', name); let n = 0; workerTimer(1000 * DT, () => { step(); if (n++ % 2 === 0) Net.broadcast({ S }); }); }
-    else await Net.join($('#cd').value.trim(), { t: 'hello', name });
+    if (host) { await Net.host(); add('h', name, $('#ch').value); let n = 0; workerTimer(1000 * DT, () => { step(); if (n++ % 2 === 0) Net.broadcast({ S }); }); }
+    else await Net.join($('#cd').value.trim(), { t: 'hello', name, char: $('#ch').value });
     $('#menu').hidden = true;
   } catch (e) { $('#err').textContent = e.message; }
 }
+$('#ch').innerHTML = CHARS.map(c => `<option>${c}</option>`).join('');
 $('#mk').onclick = () => enter(true);
 $('#jn').onclick = () => enter(false);
-$('#rocks').onchange = e => e.target.blur();
 
 // --- input ---
-const world = () => [(mouse[0] - cv.width / 2) / scale, (mouse[1] - cv.height / 2) / scale];
+const world = () => unproject(mouse[0], mouse[1], innerWidth, innerHeight, cam);
 const fire = c => { const [x, y] = world(); Net.send({ t: 'cast', c, x, y }); };
 const held = new Set();
 const steer = () => Net.online && Net.send({ t: 'dir', x: held.has('KeyD') - held.has('KeyA'), y: held.has('KeyS') - held.has('KeyW') });
+onwheel = e => { if (e.target === cv) zoom = Math.max(1, Math.min(3, zoom * (e.deltaY < 0 ? 1.15 : .87))); };
 onmousemove = e => mouse = [e.clientX, e.clientY];
 oncontextmenu = e => e.preventDefault();
 cv.onmousedown = e => { mouse = [e.clientX, e.clientY]; if (e.button === 0 && Net.online) fire(0); };
@@ -322,6 +346,10 @@ onkeydown = e => {
   if (/INPUT|SELECT/.test(e.target.tagName) || !Net.online) return;
   if (/^Key[WASD]$/.test(e.code)) { e.preventDefault(); if (!held.has(e.code)) { held.add(e.code); steer(); } return; }
   const k = e.key.toLowerCase();
+  if (k === 'escape') {
+    if (Net.isHost && S.phase !== 'lobby') { S.phase = 'lobby'; S.round = 0; S.B = []; S.Z = []; S.O = []; S.R = S.R0 = 1500; for (const p of Object.values(S.P)) Object.assign(p, { gold: 30, score: 0, lv: fresh(), hp: 1000, b: {}, cd: {} }); }
+    return;
+  }
   if (k === ' ') e.preventDefault();
   if (k === 'enter') return Net.send({ t: 'start' });
   if (k === 'g' || k === 'h') return fire(k);
@@ -329,59 +357,81 @@ onkeydown = e => {
   if (slot !== undefined) fire(slot);
 };
 let shopKey = '';
-$('#shop').onclick = e => e.target.dataset.k && Net.send({ t: 'buy', k: e.target.dataset.k });
+$('#shop').onclick = e => { const b = e.target.closest('button'); b && Net.send({ t: 'buy', k: b.dataset.k }); };
+const EXTRA = {
+  skip: L => `range ${700 + 70 * L}`, comet: L => `radius ${[225, 240, 255, 269, 282, 294, 304][L - 1]}`, veil: () => 'lasts 2.6s',
+  surge: L => `lasts ${5.5 + .5 * L}s, absorbs ${30 + 20 * L}`, ward: () => 'lasts 1.2s', rewind: () => 'returns after 2s',
+  snare: L => `roots ${4.25 + .25 * L}s`, slow: L => `speed ${44 - 4 * L}%, radius ${190 + 10 * L}`, well: L => `pull ${470 + 30 * L}`,
+  lode: L => `lasts ${3 + .5 * L}s`, pillar: L => `range ${575 + 75 * L}`, siphon: L => `slows ${3 + L}s`, rico: () => '3 jumps',
+};
+const ITEM_TEXT = {
+  life: L => `+${[100, 190, 270, 340, 400][L - 1]} max HP`, curse: L => `+${100 * L} HP, 15% less push, debuffs ${[25, 30][L - 1]}% longer`,
+  cape: L => `+${[1.5, 2.5, 3.5][L - 1]} HP per second`, armor: L => `pushed ${[12, 18, 22][L - 1]}% less`, boots: L => `+${[18, 29, 40][L - 1]} move speed`,
+  watch: L => `debuffs on you ${[35, 45][L - 1]}% shorter`, redir: () => 'G turns your shot to the mouse (12s); you take more push for 2s', pact: () => 'H: 5s of +30% damage and slowing hits (20s)',
+  mdur: L => `effects last ${8 * L}% longer`, mrng: L => `spells reach ${8 * L}% farther`, mlife: L => `heal ${8 * L}% of damage dealt`, mall: () => '+1 duration, range and lifesteal',
+};
+const num = v => +v.toFixed(1);
+function stats(s, L) {
+  return [s.dmg(L) ? `${s.id === 'boulder' ? 'max damage' : 'damage'} ${num(s.dmg(L))}` : '', `cooldown ${num(s.cd(L))}s`, EXTRA[s.id]?.(L)].filter(Boolean).join(' · ');
+}
 function shopHtml(me) {
-  const btn = (k, name, help, max) => {
-    const c = price(me, k);
-    return `<button data-k="${k}" title="${help}" ${c === null || me.gold < c ? 'disabled' : ''}>${name} ${me.lv[k] || 0}${max ? '/' + max : ''}${c === null ? '' : ' · ' + c + 'g'}</button>`;
+  const card = (k, name, max, lines) => {
+    const c = price(me, k), L = me.lv[k] || 0;
+    return `<button data-k="${k}" ${c === null || me.gold < c ? 'disabled' : ''}><b>${name}</b> ${max ? `${L}/${max}` : ''} ${c === null ? (max && L >= max ? '(max)' : '(locked)') : `· ${c}g`}${lines}</button>`;
   };
-  return `<b>Gold: ${me.gold}</b> (hover for help)` + Object.keys(KEY).map(s => `<div>${KEY[s] === ' ' ? 'SPACE' : KEY[s].toUpperCase()}</div>` +
-    Object.values(SP).filter(o => String(o.slot) === s).map(o => btn(o.id, o.name, o.help, o.up.length + 1)).join('')).join('') +
-    '<div>Items and masteries</div>' + Object.entries(IT).map(([k, i]) => btn(k, i[0], i[3], k === 'mall' ? 0 : i[2])).join('');
+  const spell = o => {
+    const L = me.lv[o.id] || 0, max = o.up.length + 1;
+    return card(o.id, o.name, max, `<br>${o.help}<br>${stats(o, L || 1)}${L && L < max ? `<i>next: ${stats(o, L + 1)}</i>` : ''}`);
+  };
+  const item = ([k, i]) => {
+    const L = me.lv[k] || 0, t = ITEM_TEXT[k];
+    return card(k, i[0], k === 'mall' ? 0 : i[2], `<br>${t(L || 1)}${L && L < i[2] ? `<i>next: ${t(L + 1)}</i>` : ''}`);
+  };
+  return `<b>Gold: ${me.gold}</b>` + Object.keys(KEY).map(k => `<h3>Key ${KEY[k] === ' ' ? 'SPACE' : KEY[k].toUpperCase()}${+k ? ' (pick one)' : ''}</h3><div class="g">` +
+    Object.values(SP).filter(o => String(o.slot) === k).map(spell).join('') + '</div>').join('') +
+    '<h3>Items and masteries</h3><div class="g">' + Object.entries(IT).map(item).join('') + '</div>';
 }
-
-// --- draw ---
-function poly(x, y, r, n, col, rot = 0) {
-  g.beginPath(); for (let i = 0; i < n; i++) g.lineTo(x + Math.cos(rot + i / n * 6.283) * r, y + Math.sin(rot + i / n * 6.283) * r);
-  g.closePath(); g.fillStyle = col; g.fill();
+const select = (k, list, val, label, off) => `<label>${label} <select data-o="${k}" ${off ? 'disabled' : ''}>${list.map(([v, t]) => `<option value="${v}" ${v == val ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
+function lobbyHtml(me) {
+  return Object.keys(OPT).map(k => select(k, opts(k), S.cfg[k], OPT[k][0], !Net.isHost)).join('') + '<hr>' +
+    select('char', CHARS.map(c => [c, c]), me.char, 'Character') +
+    (S.cfg.teams > 1 ? select('team', ['Blue', 'Red', 'Green'].slice(0, S.cfg.teams).map((t, i) => [i, t]), me.team, 'Team') : '') +
+    Object.values(S.P).map(p => `<div style="color:${S.cfg.teams > 1 ? TEAM[p.team] : p.col}">${p.name} (${p.char})</div>`).join('');
 }
-function text(s, x, y, size = 14, col = '#fff') { g.fillStyle = col; g.font = size + 'px sans-serif'; g.textAlign = 'center'; g.fillText(s, x, y); }
-const LOOK = { ember: ['#fa3', 3], disc: ['#ddd', 4], seeker: ['#c6f', 3], trade: ['#4fc', 6], siphon: ['#6f8', 5], boulder: ['#cde', 9], well: ['#739', 10], snare: ['#a74', 5], lode: ['#f55', 4], tether: ['#ff8', 6] };
+$('#opt').onchange = e => {
+  const k = e.target.dataset.o, v = e.target.value;
+  e.target.blur();
+  if (k === 'char') return Net.send({ t: 'pick', char: v });
+  if (k === 'team') return Net.send({ t: 'pick', team: +v });
+  if (!Net.isHost) return;
+  S.cfg[k] = opts(k).find(o => String(o[0]) === v)[0];
+  if (k === 'teams') Object.values(S.P).forEach((p, i) => p.team = i % Math.max(2, S.cfg.teams));
+};
+let optKey = '';
+function hud(s, x, y, size = 14, col = '#fff', align = 'center') {
+  g.font = `bold ${size}px system-ui,sans-serif`; g.textAlign = align; g.lineWidth = 3; g.strokeStyle = '#000'; g.strokeText(s, x, y); g.fillStyle = col; g.fillText(s, x, y);
+}
 function draw() {
   requestAnimationFrame(draw);
-  const W = cv.width = innerWidth, H = cv.height = innerHeight, me = S.P[Net.myId];
-  scale = Math.min(W, H) / ((S.R0 || 1500) * 2.2);
-  g.fillStyle = '#7a2208'; g.fillRect(0, 0, W, H);
-  g.save(); g.translate(W / 2, H / 2); g.scale(scale, scale);
-  poly(0, 0, S.R, 24, '#454049');
-  for (const z of S.Z) {
-    if (z.k === 'beam') { g.strokeStyle = '#cdf'; g.lineWidth = 12; g.beginPath(); g.moveTo(z.x, z.y); g.lineTo(z.x2, z.y2); g.stroke(); }
-    else poly(z.x, z.y, z.r, 20, z.k === 'slow' ? '#48f4' : z.k === 'flash' ? '#fc59' : '#f624');
-  }
-  for (const o of S.O) poly(o.x, o.y, o.r, 7, '#8a817a');
-  for (const p of Object.values(S.P)) {
-    if (p.hp <= 0 || S.phase === 'lobby' || (p.b.veil > 0 && p.id !== Net.myId)) continue;
-    if (p.b.ward > 0) poly(p.x, p.y, 48, 12, '#8cf8');
-    if (p.b.magnet > 0) poly(p.x, p.y, 46, 4, '#f558');
-    if (p.b.snared > 0) poly(p.x, p.y, 44, 6, '#a748');
-    poly(p.x, p.y, 32, p.id === Net.myId ? 6 : 5, p.col);
-    g.fillStyle = '#000'; g.fillRect(p.x - 40, p.y - 58, 80, 10);
-    g.fillStyle = '#5d5'; g.fillRect(p.x - 40, p.y - 58, 80 * p.hp / hpMax(p), 10);
-    text(p.name, p.x, p.y - 68, 34);
-  }
-  for (const b of S.B) { const [col, n] = LOOK[b.id] || ['#f84', 3]; poly(b.x, b.y, b.r, n, col, S.t * 9); }
-  g.restore();
-  $('#opt').hidden = !(Net.online && Net.isHost && (S.phase === 'lobby' || S.phase === 'over'));
+  const W = innerWidth, H = innerHeight, dpr = devicePixelRatio || 1, me = S.P[Net.myId];
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  cam = view(W, H, S, me, zoom);
+  scene(g, dpr, W, H, S, Net.myId, cam);
+  const opt = $('#opt'), open = Net.online && me && (S.phase === 'lobby' || S.phase === 'over');
+  const ok = open ? JSON.stringify([S.cfg, Object.values(S.P).map(p => [p.name, p.char, p.team])]) : '';
+  opt.hidden = !open;
+  if (ok && ok !== optKey) opt.innerHTML = lobbyHtml(me);
+  optKey = ok;
   if (!Net.online) return;
-  const l = Object.values(S.P).sort((a, b) => b.score - a.score);
-  l.forEach((p, i) => { g.textAlign = 'left'; g.fillStyle = p.col; g.font = '14px sans-serif'; g.fillText(`${p.name}  ${p.score}`, 10, 50 + i * 20); });
-  const msg = S.phase === 'lobby' ? `Room ${Net.code} · ${l.length} player(s) · host presses Enter`
-    : S.phase === 'shop' ? `Shop: next round in ${Math.ceil(SHOP - S.t)}s`
-    : S.phase === 'over' ? `${l[0]?.name} wins! Host: Enter to replay` : `Round ${S.round}/${ROUNDS} · ${Net.code}`;
-  text(msg, W / 2, 24, 18);
+  const l = Object.values(S.P).sort((a, b) => b.score - a.score), teams = S.cfg.teams > 1;
+  l.forEach((p, i) => hud(`${p.name}  ${p.score}`, 10, 50 + i * 20, 14, teams ? TEAM[p.team] : p.col, 'left'));
+  const winner = teams ? ['Blue', 'Red', 'Green'][l[0]?.team] + ' team' : l[0]?.name;
+  hud(S.phase === 'lobby' ? `Room ${Net.code} · ${l.length} player(s) · host presses Enter`
+    : S.phase === 'shop' ? `Shop: next round in ${Math.ceil(S.cfg.shop - S.t)}s`
+    : S.phase === 'over' ? `${winner} wins! Host: Enter to replay, Esc for lobby` : `Round ${S.round}/${S.cfg.rounds} · ${S.cfg.time ? Math.max(0, Math.ceil(S.cfg.time - S.t)) + 's · ' : ''}${Net.code}`, W / 2, 26, 18);
   if (me) {
     const bar = Object.values(SP).filter(s => me.lv[s.id]).map(s => [KEY[s.slot], s.name, s.id]).concat([['g', 'Redirector', 'redir'], ['h', 'Pact', 'pact']].filter(a => me.lv[a[2]]));
-    text(bar.map(([k, n, id]) => `${k === ' ' ? 'SPACE' : k.toUpperCase()} ${n} ${me.cd[id] > 0 ? me.cd[id].toFixed(1) : '✓'}`).join('   '), W / 2, H - 14, 15);
+    hud(bar.map(([k, n, id]) => `${k === ' ' ? 'SPACE' : k.toUpperCase()} ${n} ${me.cd[id] > 0 ? me.cd[id].toFixed(1) : '✓'}`).join('   '), W / 2, H - 14, 15);
   }
   const shop = $('#shop'), key = S.phase === 'shop' && me ? JSON.stringify([me.gold, me.lv]) : '';
   shop.hidden = !key;
