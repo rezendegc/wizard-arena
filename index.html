@@ -80,7 +80,7 @@ const debuff = (p, k, t) => p.b[k] = t * (1 - [0, .35, .45][p.lv.watch || 0] + [
 const fresh = () => ({ ember: 1 });
 function add(id, name, char) {
   const n = Object.keys(S.P).length;
-  S.P[id] = { id, name: String(name).replace(/[<>&"]/g, '').slice(0, 12), char: CHARS.includes(char) ? char : 'wizard', team: n % 3 % Math.max(2, S.cfg.teams), max: 1000, x: 0, y: 0, vx: 0, vy: 0, ix: 0, iy: 0, hp: 1000, dmg: 0, gold: 30, score: 0, cd: {}, b: {}, col: COL[n % 10], lv: fresh() };
+  S.P[id] = { id, name: String(name).replace(/[<>&"]/g, '').slice(0, 12), char: CHARS.includes(char) ? char : CHARS[0], team: n % 3 % Math.max(2, S.cfg.teams), max: 1000, x: 0, y: 0, vx: 0, vy: 0, ix: 0, iy: 0, hp: 1000, dmg: 0, gold: 30, score: 0, cd: {}, b: {}, col: COL[n % 10], lv: fresh() };
 }
 function startRound() {
   const l = Object.values(S.P);
@@ -277,8 +277,8 @@ function step() {
   S.t += DT;
   if (S.phase === 'shop') { if (S.t > S.cfg.shop) startRound(); return; }
   if (S.phase !== 'fight') return;
-  const T = S.cfg.time, hold = T * .15;
-  S.R = !T ? Math.max(100, S.R0 - Math.floor(S.t / 10) * 100) : S.t > T ? 0 : S.R0 * Math.min(1, 1 - .9 * (S.t - hold) / (T - hold));
+  const T = S.cfg.time, every = T ? T / (S.R0 / 100) : 10, R = S.R0 - Math.floor(S.t / every) * 100;
+  S.R = T ? (S.t >= T ? 0 : Math.max(100, R)) : Math.max(100, R);
   const all = Object.values(S.P);
   for (const p of all) if (p.hp > 0) stepPlayer(p);
   S.Z = S.Z.filter(z => {
