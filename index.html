@@ -18,7 +18,7 @@ WASD: move · mouse aims · Q/click, X, E, Space, R, C, F, T, G, H · wheel: zoo
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script type="module">
 import { Net, workerTimer } from './net.js';
-import { CHARS, TEAM, shapeK, outside, view, unproject, scene } from './render.js';
+import { HIT, CHARS, TEAM, shapeK, outside, view, unproject, scene } from './render.js';
 const $ = s => document.querySelector(s), cv = $('#c'), g = cv.getContext('2d');
 const DT = 1 / 30, FR = Math.pow(.96, DT / .035);
 const step_ = (a, b) => L => a + b * (L - 1), tb = (...a) => L => a[L - 1];
@@ -112,7 +112,7 @@ function hit(p, from, dmg, ux = 0, uy = 0, f = 1) {
 function blast(x, y, r, max, min, owner) {
   for (const p of foes(owner)) {
     const n = Math.hypot(p.x - x, p.y - y);
-    if (n < r && !(p.b.ward > 0)) hit(p, owner, max - (max - min) * n / r, (p.x - x) / (n || 1), (p.y - y) / (n || 1));
+    if (n < r + HIT && !(p.b.ward > 0)) hit(p, owner, max - (max - min) * Math.max(0, n - HIT) / r, (p.x - x) / (n || 1), (p.y - y) / (n || 1));
   }
   S.Z.push({ k: 'flash', x, y, r, life: .2 });
 }
@@ -147,7 +147,7 @@ function cast(p, slot, x, y) {
       let best = null, at = 600 * rng;
       for (const o of foes(p.id)) {
         const t = (o.x - p.x) * ux + (o.y - p.y) * uy;
-        if (t > 0 && t < at && Math.abs((o.y - p.y) * ux - (o.x - p.x) * uy) < 57) { best = o; at = t; }
+        if (t > 0 && t < at && Math.abs((o.y - p.y) * ux - (o.x - p.x) * uy) < 25 + HIT) { best = o; at = t; }
       }
       S.Z.push({ k: 'beam', x: p.x, y: p.y, x2: p.x + ux * at, y2: p.y + uy * at, life: .15 });
       if (best && !(best.b.ward > 0)) hit(best, p.id, D, ux, uy, .92);
@@ -215,12 +215,12 @@ function stepPlayer(p) {
   }
   if (p.dash) {
     p.x += p.dash.x * dt; p.y += p.dash.y * dt; p.dash.t -= dt;
-    const o = foes(p.id).find(o => dist(o, p) < 92);
+    const o = foes(p.id).find(o => dist(o, p) < 60 + HIT);
     if (o) hit(o, p.id, p.dash.dmg, p.dash.x / 1300, p.dash.y / 1300);
     if (o || p.dash.t <= 0) p.dash = null;
   }
   if (p.b.veil > 0) {
-    const o = foes(p.id).find(o => dist(o, p) < 70);
+    const o = foes(p.id).find(o => dist(o, p) < 38 + HIT);
     if (o) { const n = dist(o, p) || 1; hit(o, p.id, p.strike, (o.x - p.x) / n, (o.y - p.y) / n); p.b.veil = 0; }
   }
   p.x += p.vx * dt; p.y += p.vy * dt; const fr = Math.pow(FR, dt / DT); p.vx *= fr; p.vy *= fr;
@@ -252,7 +252,7 @@ function stepShot(b) {
   let dead = b.life <= 0;
   if (!b.pull && S.O.some(o => dist(o, b) < o.r + b.r)) dead = true;
   for (const p of b.pull ? [] : others) {
-    if (b.seen.includes(p.id) || dist(p, b) > b.r + 32) continue;
+    if (b.seen.includes(p.id) || dist(p, b) > b.r + HIT) continue;
     if (p.b.ward > 0) { b.o = p.id; b.vx *= -1; b.vy *= -1; return true; }
     const v = Math.hypot(b.vx, b.vy) || 1, ux = b.vx / v, uy = b.vy / v;
     if (b.swap && own) { [own.x, own.y, p.x, p.y] = [p.x, p.y, own.x, own.y]; return false; }

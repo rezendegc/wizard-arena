@@ -2,6 +2,8 @@
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js';
 export const CHARS = ['warlock', 'orc', 'knight', 'necromancer', 'ranger', 'demon'];
 export const TEAM = ['#4a8fe0', '#d9483b', '#58b453'];
+// hit radius of every character; the circle under them is drawn at this size
+export const HIT = 80;
 const TILE = 96, HOLE = 420;
 export function shapeK(shape, a) {
   if (shape === 'square') return .9 / Math.max(Math.abs(Math.cos(a)), Math.abs(Math.sin(a)));
@@ -278,7 +280,7 @@ export function scene(g, dpr, W, H, S, myId) {
     m.position.set(p.x, 0, p.y); m.scale.setScalar(2);
     let turn = u.a - u.body.rotation.y; turn = Math.atan2(Math.sin(turn), Math.cos(turn));
     u.body.rotation.y += turn * .3; animate(u, Math.hypot(dx, dy), walking, now);
-    u.ring.scale.setScalar(p.id === myId ? 48 : 40); u.bubble.visible = p.b.ward > 0;
+    u.ring.scale.setScalar(HIT / m.scale.x); u.bubble.visible = p.b.ward > 0;
     const veiled = p.b.veil > 0;
     if (veiled !== !!u.veiled) {
       u.veiled = veiled;
