@@ -5,10 +5,10 @@ const TURN_USER = 'e6984c9fac365053cc5a9144', TURN_PASS = '219j6TLp7a0y2xXT';
 const ICE = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun.relay.metered.ca:80' },
-  { urls: 'turn:global.relay.metered.ca:80', username: TURN_USER, credential: TURN_PASS },
-  { urls: 'turn:global.relay.metered.ca:80?transport=tcp', username: TURN_USER, credential: TURN_PASS },
-  { urls: 'turn:global.relay.metered.ca:443', username: TURN_USER, credential: TURN_PASS },
-  { urls: 'turns:global.relay.metered.ca:443?transport=tcp', username: TURN_USER, credential: TURN_PASS },
+  { urls: 'turn:standard.relay.metered.ca:80', username: TURN_USER, credential: TURN_PASS },
+  { urls: 'turn:standard.relay.metered.ca:80?transport=tcp', username: TURN_USER, credential: TURN_PASS },
+  { urls: 'turn:standard.relay.metered.ca:443', username: TURN_USER, credential: TURN_PASS },
+  { urls: 'turns:standard.relay.metered.ca:443?transport=tcp', username: TURN_USER, credential: TURN_PASS },
 ];
 
 export const Net = {
