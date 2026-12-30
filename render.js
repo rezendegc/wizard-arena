@@ -3,7 +3,7 @@ import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.m
 export const CHARS = ['warlock', 'orc', 'knight', 'necromancer', 'ranger', 'demon'];
 export const TEAM = ['#4a8fe0', '#d9483b', '#58b453'];
 // hit radius of every character; the circle under them is drawn at this size
-export const HIT = 80;
+export const HIT = 60;
 const TILE = 96, HOLE = 420;
 export function shapeK(shape, a) {
   if (shape === 'square') return .9 / Math.max(Math.abs(Math.cos(a)), Math.abs(Math.sin(a)));
