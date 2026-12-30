@@ -6,14 +6,13 @@ const TILE = 96, HOLE = 420;
 export function shapeK(shape, a) {
   if (shape === 'square') return .9 / Math.max(Math.abs(Math.cos(a)), Math.abs(Math.sin(a)));
   if (shape === 'hexagon') return .91 / Math.cos(((a % 1.0472) + 1.0472) % 1.0472 - .5236);
-  if (shape === 'octagon') return .95 / Math.cos(((a % .7854) + .7854) % .7854 - .3927);
+  if (shape === 'octagon') return .95 / Math.cos((((a + .3927) % .7854) + .7854) % .7854 - .3927);
   if (shape === 'star') return .7 + 1.2 * Math.abs((((a + 1.5708) / 1.2566) % 1 + 1) % 1 - .5);
   return shape === 'ring' ? 1.1 : 1;
 }
 const solid = (x, y, R, shape) => { const r = Math.hypot(x, y); return r <= R * shapeK(shape, Math.atan2(y, x)) && !(shape === 'ring' && r < HOLE); };
-const mid = v => (Math.floor(v / TILE) + .5) * TILE;
-// lava is decided per tile, so damage matches what is drawn
-export const outside = (x, y, R, shape) => !solid(mid(x), mid(y), R, shape);
+// lava follows the exact outline that is drawn
+export const outside = (x, y, R, shape) => !solid(x, y, R, shape);
 
 // tileable noise textures
 const hash = (x, y) => { const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return n - Math.floor(n); };
@@ -207,37 +206,35 @@ function animate(u, moved, walking, now) {
   u.cape.rotation.x = .12 + a * (.45 + Math.sin(now * 11) * .08);
 }
 
-// arena tiles and rocks
-let tiles = null, key = '', list = [];
+// the platform is a stack of 100-wide bands cut to the arena outline; each sinks on its step
+let tiles = null, key = '', bands = [];
+function outline(R, shape, path) {
+  for (let i = 0; i < 720; i++) {
+    const a = i / 720 * Math.PI * 2, r = Math.max(R * shapeK(shape, a), shape === 'ring' ? HOLE : 0);
+    path[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, -Math.sin(a) * r);
+  }
+  return path;
+}
 function arena(S, R0) {
   const { shape, floor, outside: out } = S.cfg, k = [R0, shape, floor, out].join();
   if (k === key) return;
   key = k;
-  if (tiles) { world.remove(tiles); tiles.dispose(); }
-  list = []; const n = Math.ceil(R0 * 1.4 / TILE);
-  for (let i = -n; i < n; i++) for (let j = -n; j < n; j++) {
-    const x = (i + .5) * TILE, z = (j + .5) * TILE;
-    if (solid(x, z, R0, shape)) list.push({ x, z, y: 0, set: null });
+  if (tiles) { world.remove(tiles); bands.forEach(b => b.mesh.geometry.dispose()); }
+  tiles = new THREE.Group(); bands = []; world.add(tiles);
+  for (let R = R0; R > 0; R -= 100) {
+    if (shape === 'ring' && R * 1.1 <= HOLE) break;
+    const face = outline(R, shape, new THREE.Shape());
+    if (R > 100 || shape === 'ring') face.holes.push(outline(R - 100, shape, new THREE.Path()));
+    const geo = new THREE.ExtrudeGeometry(face, { depth: 60, bevelEnabled: false }).rotateX(-Math.PI / 2).translate(0, -60, 0);
+    const mesh = new THREE.Mesh(geo, [ground(floor), mat(0x2b211d)]);
+    mesh.receiveShadow = true; tiles.add(mesh); bands.push({ mesh, R });
   }
-  const side = mat(0x2b211d);
-  tiles = new THREE.InstancedMesh(GEO.box, [side, side, ground(floor), side, side, side], list.length);
-  tiles.receiveShadow = true; tiles.frustumCulled = false; world.add(tiles);
-  const [hot, warm, cold, veins] = FLOW[out], U = flow.uniforms; U.hot.value.set(...hot); U.warm.value.set(...warm); U.cold.value.set(...cold); U.veins.value = veins;
+  const [hot, warm, cold, veins] = FLOW[out], U = flow.uniforms;
+  U.hot.value.set(...hot); U.warm.value.set(...warm); U.cold.value.set(...cold); U.veins.value = veins;
   glow.color.set(out === 'lava' ? 0xff5a10 : out === 'water' ? 0x2080c0 : 0x6030c0);
 }
-const m4 = new THREE.Matrix4(), tint = new THREE.Color();
 function sink(S) {
-  let moved = false;
-  list.forEach((t, i) => {
-    const goal = solid(t.x, t.z, S.R, S.cfg.shape) ? 0 : -34;
-    const y = Math.abs(goal - t.y) < .5 ? goal : t.y + (goal - t.y) * .08;
-    if (y === t.set) return;
-    t.y = t.set = y; moved = true;
-        m4.makeScale(TILE, 60, TILE).setPosition(t.x, y - 30, t.z);
-    tiles.setMatrixAt(i, m4);
-    tiles.setColorAt(i, y < -10 ? tint.setRGB(.5, .18, .1) : tint.setScalar(1));
-  });
-  if (moved) { tiles.instanceMatrix.needsUpdate = true; if (tiles.instanceColor) tiles.instanceColor.needsUpdate = true; }
+  for (const b of bands) b.mesh.position.y += ((b.R <= S.R ? 0 : -34) - b.mesh.position.y) * .08;
 }
 
 export function view(W, H, S, me, zoom) {
